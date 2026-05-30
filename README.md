@@ -133,6 +133,7 @@ Convención por carpeta:
 
 - `output/pages_json/`: una página validada por archivo, por ejemplo `AI156_0018.json`, `AI156_0019.json`, `AI156_0020.json`.
 - `output/review/`: resumen de revisión manual por página, por ejemplo `AI156_0018.review.json` o `AI156_0019.review.json`.
+- `output/review-summary/`: concentrados de revisión manual por rango, por ejemplo `AI156_0018__AI156_0073.review-summary.json` y `AI156_0018__AI156_0073.review-summary.md`.
 - `output/audit/`: respuesta del auditor visual solo cuando la auditoría se ejecuta, por ejemplo `AI156_0018.audit.json` o `AI156_0019.audit.json`.
 - `output/continuity/`: continuidad de un lote, por ejemplo `AI156_0018__AI156_0032.json`.
 - `output/ranges/`: resumen de clasificación/extracción de un rango, por ejemplo `AI156_0018__AI156_0050.range.json`.
@@ -312,6 +313,46 @@ Se agregan `items` cuando ocurre cualquiera de estos casos:
 - un versículo incluye `review_notes`;
 - el auditor visual detecta sospechas;
 - la auditoría visual no pudo completarse o respondió de forma inválida.
+
+
+## Concentrado de revisión manual por rango
+
+`review-summary` genera una **vista de trabajo** para revisión humana a partir de los archivos `output/review/*.review.json` que ya existen. Está pensado para usarse después de `extract-range`, cuando revisar decenas de archivos individuales resulta tedioso.
+
+Este comando solo concentra datos existentes:
+
+- no ejecuta extracción;
+- no ejecuta auditoría visual;
+- no llama a OpenAI;
+- no consulta imágenes;
+- no corrige texto;
+- no infiere errores nuevos;
+- no modifica los `review.json` originales.
+
+### Comando
+
+```bash
+npm run review-summary -- <inicio> <fin>
+```
+
+Ejemplo:
+
+```bash
+npm run review-summary -- AI156_0018 AI156_0073
+```
+
+Los extremos aceptan identificadores con o sin extensión (`AI156_0018` o `AI156_0018.jpg`). El rango se expande con la misma convención numérica de `extract-range`, pero la entrada real del concentrado son únicamente archivos ya presentes en `output/review/`, por ejemplo `output/review/AI156_0033.review.json`.
+
+### Salida
+
+Crea `output/review-summary/` si no existe y genera dos archivos con la raíz del rango:
+
+- `output/review-summary/AI156_0018__AI156_0073.review-summary.json`
+- `output/review-summary/AI156_0018__AI156_0073.review-summary.md`
+
+El JSON incluye `range`, `items` copiados desde los `review.json` existentes y `metadata` con conteos, archivos leídos y archivos faltantes. Si falta un `review.json` de una página del rango, se registra en `metadata.missing_review_files` y el proceso continúa.
+
+El Markdown agrupa los items por imagen e imprime referencia disponible, razón, texto y archivo origen para facilitar la revisión manual. Si un dato no existe en el `review.json`, el concentrado lo deja como `null` o cadena vacía en vez de inventarlo.
 
 
 ## Constructor de continuidad documental entre páginas (PR10)
