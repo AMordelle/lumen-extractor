@@ -448,6 +448,9 @@ Principios del ensamblado:
 - agrupa libros usando clave normalizada (case-insensitive, sin acentos y sin espacios redundantes) para evitar dividir el mismo libro en múltiples bloques;
 - la normalización de `book` aplica solo a comparación/agrupación documental; no altera texto bíblico ni JSON fuente;
 - el nombre de salida del libro se mantiene estable/canónico dentro del documento (primera forma válida o alias interno).
+- las referencias editoriales de notas al pie no forman parte del texto bíblico principal; por eso `build-document` elimina de forma mecánica y conservadora superíndices/subíndices numéricos (`¹²³⁴⁵⁶⁷⁸⁹⁰`, `₀₁₂₃₄₅₆₇₈₉`) y llamadas simples (`*`, `†`, `‡`) solo en la capa derivada antes de escribir `output/document/`;
+- los JSON fuente de `output/pages_json/` y `output/review/` permanecen intactos: la limpieza no reextrae páginas ni sobrescribe artefactos originales;
+- si al quitar un marcador quedan dobles espacios en el texto derivado, se normalizan a un solo espacio sin modificar números normales (`0-9`), acentos, ortografía antigua, mayúsculas ni puntuación bíblica;
 - sin reinterpretar, modernizar, corregir ortografía ni completar texto faltante;
 - fragmentos sin continuidad válida permanecen explícitos y generan warnings.
 - si pasas páginas/JSON, intenta cargar automáticamente archivos compatibles desde `output/continuity/`;
@@ -487,7 +490,8 @@ Se genera en `output/document/` un JSON con:
   - `generated_from`;
   - `continuity_files`;
   - `warnings`;
-  - `requires_manual_review`.
+  - `requires_manual_review`;
+  - `editorial_markers_removed`, arreglo de auditoría con `image`, referencia bíblica, `markers`, `original_text` y `cleaned_text` para cada limpieza aplicada. Esta metadata registra qué se removió, pero una eliminación mecánica segura no marca `requires_manual_review` por sí sola.
 
 Validaciones documentales incorporadas:
 
