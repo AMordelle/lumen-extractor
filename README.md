@@ -133,11 +133,12 @@ Convención por carpeta:
 
 - `output/pages_json/`: una página validada por archivo, por ejemplo `AI156_0018.json`, `AI156_0019.json`, `AI156_0020.json`.
 - `output/review/`: resumen de revisión manual por página, por ejemplo `AI156_0018.review.json` o `AI156_0019.review.json`.
+- `output/review-summary/`: concentrados de revisión manual por rango, por ejemplo `AI156_0018__AI156_0073.review-summary.json` y `AI156_0018__AI156_0073.review-summary.md`.
 - `output/audit/`: respuesta del auditor visual solo cuando la auditoría se ejecuta, por ejemplo `AI156_0018.audit.json` o `AI156_0019.audit.json`.
 - `output/continuity/`: continuidad de un lote, por ejemplo `AI156_0018__AI156_0032.json`.
 - `output/ranges/`: resumen de clasificación/extracción de un rango, por ejemplo `AI156_0018__AI156_0050.range.json`.
 - `output/document/`: documento ensamblado del mismo lote, con la misma raíz visual que continuidad, por ejemplo `AI156_0018__AI156_0032.json`.
-- `output/export/`: exportaciones legibles con la misma raíz documental, por ejemplo `AI156_0018__AI156_0032.md` y `AI156_0018__AI156_0032.txt`. En el futuro podrá añadirse `AI156_0018__AI156_0032.pdf`.
+- `output/export/`: exportaciones legibles con la misma raíz documental, por ejemplo `AI156_0018__AI156_0032.md`, `AI156_0018__AI156_0032.txt` y `AI156_0018__AI156_0032.pdf`.
 
 No se agregan timestamps, hashes, cantidad de páginas ni sufijos redundantes a los nombres de salida. Si un proceso recibe varias páginas, el rango canónico se calcula exclusivamente con la primera y la última página del lote (`AI156_0018 AI156_0019 AI156_0020 AI156_0021` → `AI156_0018__AI156_0021`).
 
@@ -168,6 +169,18 @@ Flujo operativo:
 4. Omite `illustration`, `blank` y `non_biblical_text`.
 5. Marca `uncertain` como omitida con `requires_manual_review=true`.
 6. Guarda un resumen en `output/ranges/`.
+
+Flujo recomendado después de procesar un rango:
+
+```bash
+npm run extract-range -- AI156_0018 AI156_0073
+npm run continuity -- output/ranges/AI156_0018__AI156_0073.range.json
+npm run build-document -- output/ranges/AI156_0018__AI156_0073.range.json
+npm run export-document -- AI156_0018__AI156_0073
+npm run export-pdf -- AI156_0018__AI156_0073
+```
+
+`continuity` y `build-document` leen `processed[]` del `.range.json`, toman únicamente páginas con `status="extracted"` o `status="already_extracted"`, ignoran `skipped[]` y conservan el orden registrado por `extract-range`. Así no reconstruyen el rango físico completo ni procesan páginas omitidas.
 
 La clasificación previa es conservadora y devuelve:
 
@@ -314,6 +327,46 @@ Se agregan `items` cuando ocurre cualquiera de estos casos:
 - la auditoría visual no pudo completarse o respondió de forma inválida.
 
 
+## Concentrado de revisión manual por rango
+
+`review-summary` genera una **vista de trabajo** para revisión humana a partir de los archivos `output/review/*.review.json` que ya existen. Está pensado para usarse después de `extract-range`, cuando revisar decenas de archivos individuales resulta tedioso.
+
+Este comando solo concentra datos existentes:
+
+- no ejecuta extracción;
+- no ejecuta auditoría visual;
+- no llama a OpenAI;
+- no consulta imágenes;
+- no corrige texto;
+- no infiere errores nuevos;
+- no modifica los `review.json` originales.
+
+### Comando
+
+```bash
+npm run review-summary -- <inicio> <fin>
+```
+
+Ejemplo:
+
+```bash
+npm run review-summary -- AI156_0018 AI156_0073
+```
+
+Los extremos aceptan identificadores con o sin extensión (`AI156_0018` o `AI156_0018.jpg`). El rango se expande con la misma convención numérica de `extract-range`, pero la entrada real del concentrado son únicamente archivos ya presentes en `output/review/`, por ejemplo `output/review/AI156_0033.review.json`.
+
+### Salida
+
+Crea `output/review-summary/` si no existe y genera dos archivos con la raíz del rango:
+
+- `output/review-summary/AI156_0018__AI156_0073.review-summary.json`
+- `output/review-summary/AI156_0018__AI156_0073.review-summary.md`
+
+El JSON incluye `range`, `items` copiados desde los `review.json` existentes y `metadata` con conteos, archivos leídos y archivos faltantes. Si falta un `review.json` de una página del rango, se registra en `metadata.missing_review_files` y el proceso continúa.
+
+El Markdown agrupa los items por imagen e imprime referencia disponible, razón, texto y archivo origen para facilitar la revisión manual. Si un dato no existe en el `review.json`, el concentrado lo deja como `null` o cadena vacía en vez de inventarlo.
+
+
 ## Constructor de continuidad documental entre páginas (PR10)
 
 Después de extraer páginas individuales, puedes construir una capa derivada de continuidad entre páginas consecutivas **sin modificar** los JSON originales en `output/pages_json/`.
@@ -346,6 +399,12 @@ Y múltiples páginas consecutivas:
 
 ```bash
 npm run continuity -- AI156_0018 AI156_0019 AI156_0020 AI156_0021
+```
+
+Después de `extract-range`, el uso recomendado es pasar directamente el resumen del rango para que se usen todas las páginas realmente procesadas y se ignoren las omitidas:
+
+```bash
+npm run continuity -- output/ranges/AI156_0018__AI156_0073.range.json
 ```
 
 ### Salida
@@ -404,7 +463,8 @@ Entradas válidas:
 
 - identificadores de página (`AI156_0018`);
 - rutas de JSON de páginas (`output/pages_json/AI156_0018.json`);
-- archivos de continuidad (`output/continuity/AI156_0018__AI156_0020.json`).
+- archivos de continuidad (`output/continuity/AI156_0018__AI156_0020.json`);
+- resumen de rango generado por `extract-range` (`output/ranges/AI156_0018__AI156_0073.range.json`).
 
 Ejemplos:
 
@@ -412,7 +472,10 @@ Ejemplos:
 npm run build-document -- AI156_0018 AI156_0019 AI156_0020
 npm run build-document -- output/pages_json/AI156_0018.json output/pages_json/AI156_0019.json
 npm run build-document -- output/continuity/AI156_0018__AI156_0020.json
+npm run build-document -- output/ranges/AI156_0018__AI156_0073.range.json
 ```
+
+Cuando recibe un `.range.json`, `build-document` usa solo `processed[]` con `status="extracted"` o `status="already_extracted"`, conserva ese orden, ignora `skipped[]` y carga continuidad compatible si existe.
 
 ### Salida
 
@@ -482,10 +545,59 @@ El Markdown usa encabezados de libro y capítulo, por ejemplo `# Génesis` y `##
 
 Si `metadata.requires_manual_review=true` o existen warnings documentales, la exportación agrega una sección final de **Revisión pendiente**. Esta sección queda separada del cuerpo bíblico principal para no contaminar el texto exportado. También se agrega una sección breve de trazabilidad con páginas fuente, continuidad usada cuando exista y fecha de generación.
 
+## Exportación PDF para validación documental (PR15)
+
+`export-pdf` genera una **salida PDF de validación humana** a partir del mismo documento continuo usado por `export-document`. El PDF no es la base de datos de Lumen ni sustituye el JSON de `output/document/`: sirve para leer libros completos y comprobar visualmente que el pipeline produjo un documento legible, continuo y coherente.
+
+Esta exportación es una capa derivada y conserva las mismas reglas documentales:
+
+- no modifica `output/document/`, `output/pages_json/` ni `output/continuity/`;
+- no reinterpreta texto;
+- no corrige ortografía;
+- no moderniza lenguaje;
+- no altera acentos, puntuación, mayúsculas/minúsculas ni palabras antiguas;
+- usa el texto ya ensamblado en el `document.json` existente.
+
+### Comando
+
+```bash
+npm run export-pdf -- <document-json-or-basename>
+```
+
+Acepta rutas explícitas al documento JSON:
+
+```bash
+npm run export-pdf -- output/document/AI156_0018__AI156_0032.json
+```
+
+También acepta el basename documental compatible con `output/document/`:
+
+```bash
+npm run export-pdf -- AI156_0018__AI156_0032
+```
+
+### Salida
+
+Crea `output/export/` si no existe y escribe un PDF con la misma raíz documental:
+
+```text
+output/export/AI156_0018__AI156_0032.pdf
+```
+
+El PDF presenta:
+
+- título de libro;
+- capítulos claramente separados;
+- versículos numerados;
+- saltos de página automáticos para lectura humana;
+- sección final de **Revisión pendiente** si `metadata.requires_manual_review=true` o existen warnings;
+- sección final de **Trazabilidad** con páginas fuente, continuidad usada cuando exista y fecha de generación.
+
+Importante: el PDF es una herramienta de revisión visual. Las capas canónicas para procesamiento de Lumen siguen siendo el documento JSON continuo y sus fuentes derivadas.
+
 ## Limitaciones actuales
 
 - No hace procesamiento masivo.
 - No usa base de datos ni interfaz gráfica.
-- No exporta PDF.
 - No hace corrección bíblica avanzada ni comparación con otras Biblias.
 - No devuelve bounding boxes ni coordenadas visuales.
