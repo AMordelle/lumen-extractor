@@ -27,14 +27,56 @@ function charToWinAnsiByte(char) {
   return WIN_ANSI.get(code) ?? null;
 }
 
+const SUPERSCRIPT_SUBSCRIPT_DIGITS = new Set([
+  "¹", "²", "³", "⁰", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹",
+  "₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉",
+]);
+const INVISIBLE_OR_FORMATTING = new Set([
+  "\u00AD", "\u034F", "\u061C", "\u180E", "\u200B", "\u200C", "\u200D", "\u200E", "\u200F",
+  "\u202A", "\u202B", "\u202C", "\u202D", "\u202E", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064",
+  "\u2066", "\u2067", "\u2068", "\u2069", "\uFEFF",
+]);
+const SAFE_REPLACEMENTS = new Map([
+  ["‐", "-"], ["‑", "-"], ["‒", "-"], ["−", "-"],
+  ["‹", "<"], ["›", ">"], ["«", "\""], ["»", "\""],
+]);
+
+function describeCodePoint(char) {
+  return `U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+function isControlCharacter(char) {
+  const code = char.codePointAt(0);
+  return (code >= 0 && code < 0x20) || (code >= 0x7f && code <= 0x9f);
+}
+
+function sanitizeCharForWinAnsi(char) {
+  if (SUPERSCRIPT_SUBSCRIPT_DIGITS.has(char) || INVISIBLE_OR_FORMATTING.has(char)) return "";
+  if (isControlCharacter(char)) return " ";
+
+  const replacement = SAFE_REPLACEMENTS.get(char);
+  if (replacement !== undefined) return replacement;
+  if (charToWinAnsiByte(char) !== null) return char;
+  return "?";
+}
+
+function sanitizeTextForWinAnsi(text, stats = null) {
+  let sanitized = "";
+  for (const char of String(text ?? "").normalize("NFC")) {
+    const replacement = sanitizeCharForWinAnsi(char);
+    if (replacement !== char) {
+      stats?.set(describeCodePoint(char), (stats.get(describeCodePoint(char)) ?? 0) + 1);
+    }
+    sanitized += replacement;
+  }
+  return sanitized;
+}
+
 function encodeWinAnsiHex(text) {
   const bytes = [];
-  for (const char of String(text ?? "")) {
+  for (const char of sanitizeTextForWinAnsi(text)) {
     const byte = charToWinAnsiByte(char);
-    if (byte === null) {
-      throw new Error(`Carácter no compatible con WinAnsi para PDF: U+${char.codePointAt(0).toString(16).toUpperCase()} (${char})`);
-    }
-    bytes.push(byte);
+    if (byte !== null) bytes.push(byte);
   }
   return Buffer.from(bytes).toString("hex").toUpperCase();
 }
@@ -104,6 +146,8 @@ export class PdfWriter {
     this.pages = [];
     this.current = null;
     this.y = PAGE_HEIGHT - MARGIN_TOP;
+    this.sanitizedCharacters = new Map();
+    this.sanitizationWarningEmitted = false;
     this.addPage();
   }
 
@@ -124,21 +168,36 @@ export class PdfWriter {
 
   drawLine(text, { x = MARGIN_X, font = "F1", size = BODY_SIZE, leading = BODY_LEADING } = {}) {
     this.ensureSpace(leading);
-    const hex = encodeWinAnsiHex(text);
+    const safeText = sanitizeTextForWinAnsi(text, this.sanitizedCharacters);
+    const hex = encodeWinAnsiHex(safeText);
     this.current.push(`BT /${font} ${size} Tf 1 0 0 1 ${x.toFixed(2)} ${this.y.toFixed(2)} Tm <${hex}> Tj ET`);
     this.y -= leading;
   }
 
   drawWrapped(text, { x = MARGIN_X, indent = 0, firstPrefix = "", nextPrefix = "", font = "F1", size = BODY_SIZE, leading = BODY_LEADING, spacingAfter = 0 } = {}) {
     const maxWidth = PAGE_WIDTH - MARGIN_X - x;
-    const lines = wrapText(text, maxWidth, size, firstPrefix, nextPrefix);
+    const safeText = sanitizeTextForWinAnsi(text, this.sanitizedCharacters);
+    const safeFirstPrefix = sanitizeTextForWinAnsi(firstPrefix, this.sanitizedCharacters);
+    const safeNextPrefix = sanitizeTextForWinAnsi(nextPrefix, this.sanitizedCharacters);
+    const lines = wrapText(safeText, maxWidth, size, safeFirstPrefix, safeNextPrefix);
     lines.forEach((line, index) => {
       this.drawLine(line, { x: index === 0 ? x : x + indent, font, size, leading });
     });
     if (spacingAfter) this.moveDown(spacingAfter);
   }
 
+  emitSanitizationWarning() {
+    if (this.sanitizationWarningEmitted || this.sanitizedCharacters.size === 0) return;
+    this.sanitizationWarningEmitted = true;
+    const details = [...this.sanitizedCharacters.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([codePoint, count]) => `${codePoint} x${count}`)
+      .join(", ");
+    console.warn(`Advertencia PDF: se sanitizaron caracteres Unicode no compatibles con WinAnsi (${details}).`);
+  }
+
   toBuffer() {
+    this.emitSanitizationWarning();
     const objects = [];
     const add = (body) => {
       objects.push(body);
