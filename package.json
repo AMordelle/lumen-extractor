@@ -11,7 +11,8 @@
     "export-document": "node src/export-document.js",
     "export-pdf": "node src/export-pdf.js",
     "review-summary": "node src/review-summary.js",
-    "test": "node --test"
+    "test": "node --test",
+    "review-final": "node src/review-final.js"
   },
   "dependencies": {
     "openai": "^4.102.0"

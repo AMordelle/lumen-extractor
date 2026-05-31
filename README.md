@@ -133,7 +133,8 @@ Convención por carpeta:
 
 - `output/pages_json/`: una página validada por archivo, por ejemplo `AI156_0018.json`, `AI156_0019.json`, `AI156_0020.json`.
 - `output/review/`: resumen de revisión manual por página, por ejemplo `AI156_0018.review.json` o `AI156_0019.review.json`.
-- `output/review-summary/`: concentrados de revisión manual por rango, por ejemplo `AI156_0018__AI156_0073.review-summary.json` y `AI156_0018__AI156_0073.review-summary.md`.
+- `output/review-summary/`: concentrados de revisión manual por rango basados en la extracción, por ejemplo `AI156_0018__AI156_0073.review-summary.json` y `AI156_0018__AI156_0073.review-summary.md`.
+- `output/review-final/`: concentrados oficiales de revisión final basados en el documento ensamblado, por ejemplo `AI156_0018__AI156_0073.review-final.json` y `AI156_0018__AI156_0073.review-final.md`.
 - `output/audit/`: respuesta del auditor visual solo cuando la auditoría se ejecuta, por ejemplo `AI156_0018.audit.json` o `AI156_0019.audit.json`.
 - `output/continuity/`: continuidad de un lote, por ejemplo `AI156_0018__AI156_0032.json`.
 - `output/ranges/`: resumen de clasificación/extracción de un rango, por ejemplo `AI156_0018__AI156_0050.range.json`.
@@ -365,6 +366,74 @@ Crea `output/review-summary/` si no existe y genera dos archivos con la raíz de
 El JSON incluye `range`, `items` copiados desde los `review.json` existentes y `metadata` con conteos, archivos leídos y archivos faltantes. Si falta un `review.json` de una página del rango, se registra en `metadata.missing_review_files` y el proceso continúa.
 
 El Markdown agrupa los items por imagen e imprime referencia disponible, razón, texto y archivo origen para facilitar la revisión manual. Si un dato no existe en el `review.json`, el concentrado lo deja como `null` o cadena vacía en vez de inventarlo.
+
+
+## Revisión final post-pipeline (PR17)
+
+`review-final` genera la vista oficial para validación humana antes de incorporar un libro a la base de datos de Lumen. A diferencia de `review-summary`, esta capa se ejecuta **después** de `continuity` y `build-document`, y por eso solo mira el documento final ya ensamblado en `output/document/`.
+
+Diferencia entre capas de revisión:
+
+- `review-summary` = observaciones tempranas de extracción y auditoría visual concentradas desde `output/review/`. Puede incluir ruido que luego desaparece cuando el pipeline reconstruye continuidades, une fragmentos, recompone palabras cortadas por guion o elimina marcadores editoriales.
+- `review-final` = problemas que sobrevivieron al pipeline completo y siguen presentes en `output/document/`. Esta es la revisión humana oficial para aprobar el texto continuo.
+
+Este comando es solo una vista consolidada:
+
+- no reextrae páginas;
+- no llama a OpenAI;
+- no modifica `output/pages_json/`;
+- no modifica `output/review/`;
+- no modifica `output/continuity/`;
+- no modifica `output/document/`;
+- no corrige automáticamente el texto.
+
+### Comando
+
+```bash
+npm run review-final -- <document-json>
+```
+
+Ejemplo:
+
+```bash
+npm run review-final -- output/document/AI156_0018__AI156_0073.json
+```
+
+### Entrada
+
+La entrada es un documento ensamblado ya existente en `output/document/*.json`.
+
+### Salida
+
+Crea `output/review-final/` si no existe y genera dos archivos con la misma raíz documental:
+
+- `output/review-final/AI156_0018__AI156_0073.review-final.json`
+- `output/review-final/AI156_0018__AI156_0073.review-final.md`
+
+El JSON contiene `document`, `requires_manual_review`, `items[]` y metadata con el total de items y fecha de generación. El Markdown imprime cada referencia pendiente con tipo, motivo, texto y fuente para que el trabajo humano se realice sobre una lista pequeña y accionable.
+
+### Qué incluye
+
+`review-final` revisa únicamente señales que siguen vivas en el documento ensamblado:
+
+- `metadata.warnings`;
+- `metadata.requires_manual_review`;
+- continuidades contradictorias;
+- continuidades no resueltas;
+- versículos cuyo texto final conserve señales explícitas de revisión o incertidumbre;
+- referencias pendientes que sobrevivieron al ensamblado (`book`, `chapter` o `verse` nulos).
+
+Clasificaciones usadas en `items[].type`:
+
+- `continuity_contradiction`;
+- `continuity_unresolved`;
+- `uncertain_word`;
+- `chapter_transition_warning`;
+- `structural_warning`;
+- `manual_review_required`;
+- `other`.
+
+No se incluyen continuidades resueltas correctamente, fragmentos ya reconstruidos, marcadores editoriales ya eliminados ni warnings históricos del extractor que no estén presentes en el documento final.
 
 
 ## Constructor de continuidad documental entre páginas (PR10)
