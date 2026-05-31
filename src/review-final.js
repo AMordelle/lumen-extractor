@@ -1,0 +1,318 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+const REVIEW_FINAL_DIR = path.join("output", "review-final");
+
+const TYPE_LABELS = new Map([
+  ["continuity_contradiction", "Continuidad contradictoria"],
+  ["continuity_unresolved", "Continuidad no resuelta"],
+  ["uncertain_word", "Palabra incierta"],
+  ["chapter_transition_warning", "Advertencia de transición de capítulo"],
+  ["structural_warning", "Advertencia estructural"],
+  ["manual_review_required", "Revisión manual requerida"],
+  ["other", "Otro"],
+]);
+
+const REVIEW_SIGNAL_PATTERNS = [
+  /\b(?:ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|incomplet[ao]s?|cortad[ao]s?)\b/iu,
+  /\[(?:\?|ilegible|dudoso|incierto|incompleto|cortado)[^\]]*\]/iu,
+  /\((?:\?|ilegible|dudoso|incierto|incompleto|cortado)[^)]*\)/iu,
+  /\{(?:\?|ilegible|dudoso|incierto|incompleto|cortado)[^}]*\}/iu,
+  /(?:\?{2,}|…|_\s*_)/u,
+];
+
+function usage() {
+  console.log("Uso: npm run review-final -- <document-json>");
+  console.log("Ejemplo: npm run review-final -- output/document/AI156_0018__AI156_0073.json");
+}
+
+function documentStem(documentPath) {
+  return path.basename(String(documentPath), ".json");
+}
+
+function normalizeBookName(book) {
+  if (typeof book !== "string") return null;
+  const normalized = book.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+  return normalized || null;
+}
+
+function referenceKey(book, chapter, verse) {
+  return `${normalizeBookName(book) || "null"}|${chapter ?? "null"}|${verse ?? "null"}`;
+}
+
+function stringifyReferenceParts(book, chapter, verse) {
+  return `${book ?? "null"}/${chapter ?? "null"}/${verse ?? "null"}`;
+}
+
+function flattenDocumentVerses(documentPayload) {
+  const verses = [];
+  for (const bookNode of documentPayload?.books || []) {
+    for (const chapterNode of bookNode?.chapters || []) {
+      for (const verseNode of chapterNode?.verses || []) {
+        if (!verseNode || typeof verseNode.text !== "string") continue;
+        verses.push({
+          book: bookNode?.book ?? null,
+          chapter: chapterNode?.chapter ?? null,
+          verse: verseNode?.verse ?? null,
+          text: verseNode.text,
+          sources: Array.isArray(verseNode.sources) ? verseNode.sources : [],
+        });
+      }
+    }
+  }
+  return verses;
+}
+
+function buildVerseIndexes(verses) {
+  const byReference = new Map();
+  const byImage = new Map();
+
+  for (const verse of verses) {
+    const refKey = referenceKey(verse.book, verse.chapter, verse.verse);
+    if (!byReference.has(refKey)) byReference.set(refKey, []);
+    byReference.get(refKey).push(verse);
+
+    for (const source of verse.sources) {
+      if (!source?.image) continue;
+      if (!byImage.has(source.image)) byImage.set(source.image, []);
+      byImage.get(source.image).push(verse);
+    }
+  }
+
+  return { byReference, byImage };
+}
+
+function firstMatchingVerse(indexes, { book = null, chapter = null, verse = null, image = null } = {}) {
+  if (book !== null || chapter !== null || verse !== null) {
+    const matches = indexes.byReference.get(referenceKey(book, chapter, verse));
+    if (matches?.length) return matches[0];
+  }
+  if (image) {
+    const matches = indexes.byImage.get(image);
+    if (matches?.length) return matches[0];
+  }
+  return null;
+}
+
+function parseConnectionWarning(message) {
+  const match = String(message).match(/\b([^\s|]+?\.(?:jpg|jpeg|png))\|([^\s|]+?\.(?:jpg|jpeg|png))\|([^|]+)\|([^|]+)\|([^\s.]+)\.?/iu);
+  if (!match) return null;
+  const [, fromImage, toImage, bookRaw, chapterRaw, verseRaw] = match;
+  const toNumberOrNull = (value) => {
+    if (value === "null") return null;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isNaN(parsed) ? value : parsed;
+  };
+  return {
+    fromImage,
+    toImage,
+    book: bookRaw === "null" ? null : bookRaw,
+    chapter: toNumberOrNull(chapterRaw),
+    verse: toNumberOrNull(verseRaw),
+  };
+}
+
+function parseUnresolvedWarning(message) {
+  const match = String(message).match(/fragmento en\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu);
+  if (!match) return null;
+  const [, image, bookRaw, chapterRaw, verseRaw] = match;
+  const toNumberOrNull = (value) => {
+    if (value === "null") return null;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isNaN(parsed) ? value : parsed;
+  };
+  return {
+    image,
+    book: bookRaw === "null" ? null : bookRaw,
+    chapter: toNumberOrNull(chapterRaw),
+    verse: toNumberOrNull(verseRaw),
+  };
+}
+
+function classifyWarning(message) {
+  const value = String(message || "");
+  if (/continuidad contradictoria/iu.test(value)) return "continuity_contradiction";
+  if (/continuidad no resuelta|fragmento/iu.test(value)) return "continuity_unresolved";
+  if (/continuidad aplicada con revisión pendiente/iu.test(value)) return "manual_review_required";
+  if (/cap[ií]tulo|transici[oó]n/iu.test(value)) return "chapter_transition_warning";
+  if (/estructura|estructural|duplicad|normaliz|fusion|referencia/iu.test(value)) return "structural_warning";
+  if (/manual|revisi[oó]n/iu.test(value)) return "manual_review_required";
+  return "other";
+}
+
+function itemFromWarning(message, indexes) {
+  const type = classifyWarning(message);
+  const parsed = type === "continuity_unresolved" ? parseUnresolvedWarning(message) : parseConnectionWarning(message);
+  const verse = firstMatchingVerse(indexes, parsed || {});
+  return {
+    type,
+    book: verse?.book ?? parsed?.book ?? null,
+    chapter: verse?.chapter ?? parsed?.chapter ?? null,
+    verse: verse?.verse ?? parsed?.verse ?? null,
+    reason: message,
+    text: verse?.text ?? "",
+    source: "document-warning",
+  };
+}
+
+function itemFromPendingReference(verse) {
+  return {
+    type: "structural_warning",
+    book: verse.book,
+    chapter: verse.chapter,
+    verse: verse.verse,
+    reason: `Referencia pendiente en documento final (${stringifyReferenceParts(verse.book, verse.chapter, verse.verse)}).`,
+    text: verse.text,
+    source: "document-reference",
+  };
+}
+
+function reviewSignalReason(text) {
+  for (const pattern of REVIEW_SIGNAL_PATTERNS) {
+    const match = text.match(pattern);
+    if (match) return `El texto final conserva una señal de revisión: ${match[0]}`;
+  }
+  return null;
+}
+
+function itemFromReviewSignal(verse, reason) {
+  return {
+    type: "uncertain_word",
+    book: verse.book,
+    chapter: verse.chapter,
+    verse: verse.verse,
+    reason,
+    text: verse.text,
+    source: "document-text",
+  };
+}
+
+function dedupeItems(items) {
+  const seen = new Set();
+  const output = [];
+  for (const item of items) {
+    const key = JSON.stringify([item.type, item.book, item.chapter, item.verse, item.reason, item.text]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    output.push(item);
+  }
+  return output;
+}
+
+function buildReviewFinal(documentPayload, stem) {
+  const metadata = documentPayload?.metadata || {};
+  const verses = flattenDocumentVerses(documentPayload);
+  const indexes = buildVerseIndexes(verses);
+  const items = [];
+
+  for (const warning of metadata.warnings || []) {
+    if (typeof warning !== "string" || warning.trim() === "") continue;
+    items.push(itemFromWarning(warning, indexes));
+  }
+
+  for (const verse of verses) {
+    if (verse.book === null || verse.chapter === null || verse.verse === null) {
+      items.push(itemFromPendingReference(verse));
+    }
+
+    const signalReason = reviewSignalReason(verse.text);
+    if (signalReason) items.push(itemFromReviewSignal(verse, signalReason));
+  }
+
+  if (metadata.requires_manual_review === true && items.length === 0) {
+    items.push({
+      type: "manual_review_required",
+      book: null,
+      chapter: null,
+      verse: null,
+      reason: "metadata.requires_manual_review=true en el documento final, sin warning específico asociado.",
+      text: "",
+      source: "document-metadata",
+    });
+  }
+
+  const deduped = dedupeItems(items);
+  return {
+    document: stem,
+    requires_manual_review: metadata.requires_manual_review === true || deduped.length > 0,
+    items: deduped,
+    metadata: {
+      total_items: deduped.length,
+      generated_at: new Date().toISOString(),
+    },
+  };
+}
+
+function renderReference(item) {
+  const parts = [];
+  if (item.book) parts.push(item.book);
+  if (item.chapter !== null && item.chapter !== undefined) {
+    const verse = item.verse !== null && item.verse !== undefined ? `:${item.verse}` : "";
+    parts.push(`${item.chapter}${verse}`);
+  } else if (item.verse !== null && item.verse !== undefined) {
+    parts.push(`Versículo ${item.verse}`);
+  }
+  return parts.length ? parts.join(" ") : "Referencia sin identificar";
+}
+
+function renderMarkdown(summary) {
+  const lines = ["# Revisión final", "", `Documento: ${summary.document}`, `Requiere revisión manual: ${summary.requires_manual_review ? "sí" : "no"}`, `Total de items: ${summary.metadata.total_items}`, `Generado: ${summary.metadata.generated_at}`, ""];
+
+  if (!summary.items.length) {
+    lines.push("No se detectaron problemas pendientes después del pipeline completo.", "");
+    return `${lines.join("\n")}\n`;
+  }
+
+  for (const item of summary.items) {
+    lines.push(`## ${renderReference(item)}`, "");
+    lines.push("Tipo:", TYPE_LABELS.get(item.type) || item.type, "");
+    lines.push("Motivo:", item.reason || "", "");
+    lines.push("Texto:", item.text || "", "");
+    lines.push("Fuente:", item.source || "", "");
+    lines.push("------------------------------------------------", "");
+  }
+
+  lines.push("Clasificación recomendada:", "");
+  lines.push("- continuity_contradiction");
+  lines.push("- continuity_unresolved");
+  lines.push("- uncertain_word");
+  lines.push("- chapter_transition_warning");
+  lines.push("- structural_warning");
+  lines.push("- manual_review_required");
+  lines.push("- other");
+  lines.push("");
+
+  return `${lines.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
+}
+
+async function buildReviewFinalFromFile(inputPath) {
+  const raw = await fs.readFile(inputPath, "utf8");
+  const payload = JSON.parse(raw);
+  const stem = documentStem(inputPath);
+  const summary = buildReviewFinal(payload, stem);
+
+  await fs.mkdir(REVIEW_FINAL_DIR, { recursive: true });
+  const jsonPath = path.join(REVIEW_FINAL_DIR, `${stem}.review-final.json`);
+  const mdPath = path.join(REVIEW_FINAL_DIR, `${stem}.review-final.md`);
+  await fs.writeFile(jsonPath, `${JSON.stringify(summary, null, 2)}\n`, "utf8");
+  await fs.writeFile(mdPath, renderMarkdown(summary), "utf8");
+  return { summary, jsonPath, mdPath };
+}
+
+async function main() {
+  const [inputPath, ...extra] = process.argv.slice(2);
+  if (!inputPath || extra.length) {
+    usage();
+    process.exit(1);
+  }
+
+  const { summary, jsonPath, mdPath } = await buildReviewFinalFromFile(inputPath);
+  console.log(`Review final generado: ${jsonPath}`);
+  console.log(`Markdown generado: ${mdPath}`);
+  console.log(`Items pendientes: ${summary.metadata.total_items}`);
+}
+
+main().catch((error) => {
+  console.error("Error generando review-final:", error.message);
+  process.exit(1);
+});
