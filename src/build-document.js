@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { imageNameFromGeneratedJsonPath, pageJsonName, rangeJsonName, resolveGeneratedJsonPath } from "./naming.js";
+import { isRangeSummaryInput, loadProcessedImagesFromRangeSummary, resolveRangeSummaryPath } from "./range-summary.js";
 
 const PAGES_JSON_DIR = path.resolve("output/pages_json");
 const CONTINUITY_DIR = path.resolve("output/continuity");
@@ -8,15 +9,27 @@ const DOCUMENT_DIR = path.resolve("output/document");
 
 function usage() {
   console.log("Uso: npm run build-document -- <inputs>");
+  console.log("Ejemplo: npm run build-document -- output/ranges/AI156_0018__AI156_0073.range.json");
 }
 
 async function normalizeInputArg(arg) {
   const trimmed = String(arg || "").trim();
   if (!trimmed) return null;
   if (isContinuityInput(trimmed)) {
-    return path.isAbsolute(trimmed) ? trimmed : path.resolve(trimmed);
+    return { type: "continuity", path: path.isAbsolute(trimmed) ? trimmed : path.resolve(trimmed) };
   }
-  return resolveGeneratedJsonPath(PAGES_JSON_DIR, trimmed, pageJsonName(trimmed));
+  if (isRangeSummaryInput(trimmed)) {
+    return { type: "range", path: await resolveRangeSummaryPath(trimmed) };
+  }
+  return { type: "page", path: await resolveGeneratedJsonPath(PAGES_JSON_DIR, trimmed, pageJsonName(trimmed)) };
+}
+
+async function expandRangeInputToPagePaths(input) {
+  const rangeSummary = await loadProcessedImagesFromRangeSummary(input.path);
+  const pagePaths = await Promise.all(
+    rangeSummary.images.map((image) => resolveGeneratedJsonPath(PAGES_JSON_DIR, image, pageJsonName(image))),
+  );
+  return { pagePaths, rangeStem: rangeSummary.rangeStem };
 }
 
 function getImageNameFromPath(jsonPath) {
@@ -67,12 +80,8 @@ function isContinuityInput(inputPath) {
     || value.startsWith("output\\continuity\\");
 }
 
-function isContinuityFile(inputPath) {
-  return inputPath.includes(`${path.sep}output${path.sep}continuity${path.sep}`);
-}
-
-function buildOutputFileName(images) {
-  return rangeJsonName(images);
+function buildOutputFileName(images, outputStem = null) {
+  return outputStem ? `${outputStem}.json` : rangeJsonName(images);
 }
 
 function addWarning(metadata, message, manual = true) {
@@ -257,8 +266,13 @@ async function main() {
 
   const metadata = { generated_from: [], continuity_files: [], warnings: [], requires_manual_review: false };
   const normalizedInputs = (await Promise.all(args.map(normalizeInputArg))).filter(Boolean);
-  const explicitContinuityPaths = normalizedInputs.filter(isContinuityFile);
-  let pagePaths = normalizedInputs.filter((p) => !isContinuityFile(p));
+  const explicitContinuityPaths = normalizedInputs.filter((input) => input.type === "continuity").map((input) => input.path);
+  const directPagePaths = normalizedInputs.filter((input) => input.type === "page").map((input) => input.path);
+  const expandedRangeInputs = await Promise.all(normalizedInputs.filter((input) => input.type === "range").map(expandRangeInputToPagePaths));
+  const rangePagePaths = expandedRangeInputs.flatMap((input) => input.pagePaths);
+  const rangeStems = expandedRangeInputs.map((input) => input.rangeStem).filter(Boolean);
+  const outputStem = normalizedInputs.length === 1 && rangeStems.length === 1 ? rangeStems[0] : null;
+  let pagePaths = [...directPagePaths, ...rangePagePaths];
 
   if (!pagePaths.length && explicitContinuityPaths.length) {
     const { byConnection } = await loadContinuityConnections(explicitContinuityPaths, metadata);
@@ -288,7 +302,7 @@ async function main() {
   const books = materializeDocument(flatVerses, byConnection, metadata);
 
   await fs.mkdir(DOCUMENT_DIR, { recursive: true });
-  const outputPath = path.join(DOCUMENT_DIR, buildOutputFileName(pageImages));
+  const outputPath = path.join(DOCUMENT_DIR, buildOutputFileName(pageImages, outputStem));
   await fs.writeFile(outputPath, `${JSON.stringify({ books, metadata }, null, 2)}\n`, "utf8");
 
   console.log(`Documento generado: ${outputPath}`);

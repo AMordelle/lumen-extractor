@@ -170,6 +170,18 @@ Flujo operativo:
 5. Marca `uncertain` como omitida con `requires_manual_review=true`.
 6. Guarda un resumen en `output/ranges/`.
 
+Flujo recomendado después de procesar un rango:
+
+```bash
+npm run extract-range -- AI156_0018 AI156_0073
+npm run continuity -- output/ranges/AI156_0018__AI156_0073.range.json
+npm run build-document -- output/ranges/AI156_0018__AI156_0073.range.json
+npm run export-document -- AI156_0018__AI156_0073
+npm run export-pdf -- AI156_0018__AI156_0073
+```
+
+`continuity` y `build-document` leen `processed[]` del `.range.json`, toman únicamente páginas con `status="extracted"` o `status="already_extracted"`, ignoran `skipped[]` y conservan el orden registrado por `extract-range`. Así no reconstruyen el rango físico completo ni procesan páginas omitidas.
+
 La clasificación previa es conservadora y devuelve:
 
 - `biblical_text`: página con versículos bíblicos visibles o fragmentos bíblicos útiles;
@@ -389,6 +401,12 @@ Y múltiples páginas consecutivas:
 npm run continuity -- AI156_0018 AI156_0019 AI156_0020 AI156_0021
 ```
 
+Después de `extract-range`, el uso recomendado es pasar directamente el resumen del rango para que se usen todas las páginas realmente procesadas y se ignoren las omitidas:
+
+```bash
+npm run continuity -- output/ranges/AI156_0018__AI156_0073.range.json
+```
+
 ### Salida
 
 Se crea `output/continuity/<primera>__<ultima>.json` con la forma:
@@ -445,7 +463,8 @@ Entradas válidas:
 
 - identificadores de página (`AI156_0018`);
 - rutas de JSON de páginas (`output/pages_json/AI156_0018.json`);
-- archivos de continuidad (`output/continuity/AI156_0018__AI156_0020.json`).
+- archivos de continuidad (`output/continuity/AI156_0018__AI156_0020.json`);
+- resumen de rango generado por `extract-range` (`output/ranges/AI156_0018__AI156_0073.range.json`).
 
 Ejemplos:
 
@@ -453,7 +472,10 @@ Ejemplos:
 npm run build-document -- AI156_0018 AI156_0019 AI156_0020
 npm run build-document -- output/pages_json/AI156_0018.json output/pages_json/AI156_0019.json
 npm run build-document -- output/continuity/AI156_0018__AI156_0020.json
+npm run build-document -- output/ranges/AI156_0018__AI156_0073.range.json
 ```
+
+Cuando recibe un `.range.json`, `build-document` usa solo `processed[]` con `status="extracted"` o `status="already_extracted"`, conserva ese orden, ignora `skipped[]` y carga continuidad compatible si existe.
 
 ### Salida
 
