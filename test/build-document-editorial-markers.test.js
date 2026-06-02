@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const buildDocumentScript = path.join(repoRoot, "src/build-document.js");
 
-async function writePage(cwd, fileName, verses) {
+async function writePage(cwd, fileName, verses, chapter = 40) {
   const pagesDir = path.join(cwd, "output/pages_json");
   await mkdir(pagesDir, { recursive: true });
   const pagePath = path.join(pagesDir, fileName);
@@ -19,7 +19,7 @@ async function writePage(cwd, fileName, verses) {
     sections: [
       {
         book: "Génesis",
-        chapter: 40,
+        chapter,
         verses,
       },
     ],
@@ -211,7 +211,21 @@ test("editorial-only uncertainty signals do not activate final manual review", a
       requires_review: true,
       review_notes: ["llamada simple de nota"],
     },
-  ]);
+    {
+      verse: 3,
+      text: "Las vacas subían limpias",
+      uncertain_words: [],
+      requires_review: true,
+      review_notes: ["palabra con superíndice de nota al pie"],
+    },
+    {
+      verse: 4,
+      text: "Otra línea limpia",
+      uncertain_words: [],
+      requires_review: true,
+      review_notes: ["número de nota al pie"],
+    },
+  ], 41);
 
   const document = await runBuildDocument(cwd, "PR19_0002");
   const review = await runReviewFinal(cwd, "PR19_0002__PR19_0002");
@@ -219,5 +233,8 @@ test("editorial-only uncertainty signals do not activate final manual review", a
   assert.equal(document.metadata.requires_manual_review, false);
   assert.equal(review.requires_manual_review, false);
   assert.deepEqual(review.items, []);
-  assert.equal(document.metadata.editorial_uncertainties_filtered.length, 2);
+  assert.equal(document.metadata.editorial_uncertainties_filtered.length, 4);
+  assert.deepEqual(document.metadata.review_signals_consolidated, []);
+  assert.ok(document.metadata.editorial_uncertainties_filtered.some((item) => item.chapter === 41 && item.verse === 3 && item.reason.includes("superíndice")));
+  assert.ok(document.metadata.editorial_uncertainties_filtered.some((item) => item.chapter === 41 && item.verse === 4 && item.reason.includes("número de nota")));
 });

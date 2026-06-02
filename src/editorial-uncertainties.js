@@ -12,7 +12,7 @@ const WRAPPED_EDITORIAL_MARKER_PATTERN = new RegExp(
 const MULTIPLE_SPACES_PATTERN = / {2,}/g;
 const EDITORIAL_UNCERTAINTY_WRAPPER_PATTERN = /[\s?¿!¡.,;:()[\]{}<>«»"'“”‘’`´^~_-]/gu;
 const EDITORIAL_NOTE_PATTERN = /\b(?:nota|notas|llamada|llamadas|pie|super[ií]ndice|sub[ií]ndice|marcador(?:es)?|signo(?:s)? pequeñ[oa]s?|referencia(?:s)? editorial(?:es)?)\b/iu;
-const TEXTUAL_UNCERTAINTY_NOTE_PATTERN = /\b(?:palabra|texto|lectura|letra|ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|ambigu[ao]s?|incomplet[ao]s?|cortad[ao]s?)\b/iu;
+const TEXTUAL_UNCERTAINTY_NOTE_PATTERN = /\b(?:ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|ambigu[ao]s?|incomplet[ao]s?|cortad[ao]s?|continuidad|contenido)\b/iu;
 
 function uniqueValues(values) {
   return [...new Set(values.filter((value) => typeof value === "string" && value.trim() !== ""))];
@@ -66,7 +66,10 @@ export function isEditorialMarkerOnly(value) {
 
 export function isEditorialReviewNoteOnly(note) {
   if (typeof note !== "string") return false;
-  return EDITORIAL_NOTE_PATTERN.test(note) && !TEXTUAL_UNCERTAINTY_NOTE_PATTERN.test(note);
+  const value = note.trim();
+  if (!value) return false;
+  if (isEditorialMarkerOnly(value)) return true;
+  return EDITORIAL_NOTE_PATTERN.test(value) && !TEXTUAL_UNCERTAINTY_NOTE_PATTERN.test(value);
 }
 
 export function isEditorialReviewReasonOnly(reason) {
