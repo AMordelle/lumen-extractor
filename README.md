@@ -251,6 +251,27 @@ Interpretación:
 - `skipped[]` contiene omisiones explícitas; ninguna página no bíblica desaparece silenciosamente.
 - `requires_manual_review=true` en una página omitida indica que la clasificación fue incierta o inválida y debe revisarse manualmente.
 
+## Continuidades documentales locales (PR18)
+
+Una **continuidad documental local** ocurre cuando dos fragmentos consecutivos dentro de la misma unidad documental (misma imagen, misma sección, mismo libro normalizado y mismo capítulo) muestran evidencia estructural fuerte de pertenecer a una sola entidad textual final. A diferencia de la continuidad entre páginas, que se calcula en `output/continuity/` y conecta el cierre de una página con el inicio de la siguiente, la continuidad local se resuelve durante `build-document` al materializar el documento ensamblado.
+
+La resolución local es conservadora y genérica:
+
+- no usa listas de páginas, libros, capítulos, versículos ni ejemplos concretos;
+- no llama a OpenAI;
+- no modifica imágenes ni archivos fuente en `output/pages_json/`;
+- no edita `output/review/` ni `output/review-final/` existentes;
+- no inventa texto ni completa contenido ausente.
+
+Para integrar fragmentos, `build-document` exige evidencia estructural suficiente, por ejemplo una referencia explícita repetida en fragmentos consecutivos o un fragmento con referencia heredable (`verse=null` y posición de fragmento) inmediatamente después de un versículo marcado como parcial/cortado dentro de la misma sección. Cuando la evidencia alcanza ese umbral, el texto original se concatena en una única representación documental, se absorbe el fragmento local y se registra trazabilidad en `metadata.local_documentary_continuities` con:
+
+- `reference`: referencia documental integrada (`book`, `chapter`, `verse`);
+- `fragments`: origen exacto de cada fragmento (`image`, índices de sección/versículo, referencia original, posición, marca parcial y texto original);
+- `result`: referencia y texto final integrado;
+- `evidence`: señales estructurales que justificaron la resolución.
+
+Si la evidencia no es suficiente, los fragmentos permanecen separados, se conserva la revisión manual y el fragmento puede seguir apareciendo en `review-final` como continuidad no resuelta, advertencia estructural o referencia pendiente. Las continuidades locales resueltas correctamente ya llegan al documento final con referencia completa y sin warnings derivados de esa continuidad, por lo que `review-final` no debe volver a reportarlas como `continuity_unresolved`, `structural_warning` ni `reference_pending`.
+
 ## Auditor visual de fidelidad documental
 
 El auditor visual es una **segunda pasada dirigida** con OpenAI.
