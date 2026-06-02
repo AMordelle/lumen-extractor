@@ -42,6 +42,7 @@ test("build-document removes editorial footnote markers only in derived document
     { verse: 10, text: "100 años" },
     { verse: 11, text: "yerba ?³?." },
     { verse: 12, text: "¿Qué has visto?" },
+    { verse: 13, text: "¿Qué has ?¹? visto" },
   ]);
   const originalPageJson = await readFile(pagePath, "utf8");
 
@@ -53,6 +54,7 @@ test("build-document removes editorial footnote markers only in derived document
   assert.equal(verses[2].text, "100 años");
   assert.equal(verses[3].text, "yerba.");
   assert.equal(verses[4].text, "¿Qué has visto?");
+  assert.equal(verses[5].text, "¿Qué has? visto");
   assert.equal(await readFile(pagePath, "utf8"), originalPageJson);
 
   assert.deepEqual(document.metadata.editorial_markers_removed, [
@@ -83,6 +85,15 @@ test("build-document removes editorial footnote markers only in derived document
       original_text: "yerba ?³?.",
       cleaned_text: "yerba.",
     },
+    {
+      image: "TST_0001.jpg",
+      book: "Génesis",
+      chapter: 40,
+      verse: 13,
+      markers: ["¹"],
+      original_text: "¿Qué has ?¹? visto",
+      cleaned_text: "¿Qué has? visto",
+    },
   ]);
   assert.deepEqual(document.metadata.editorial_uncertainty_sequences_removed, [
     {
@@ -91,10 +102,11 @@ test("build-document removes editorial footnote markers only in derived document
       chapter: 40,
       verse: 8,
       original_sequence: "?²?",
-      cleaned_result: "",
+      cleaned_sequence: "",
       original_text: "interpretacion ?²? referidme",
       cleaned_text: "interpretacion referidme",
       reason: "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+      whether_interrogation_was_preserved: false,
     },
     {
       image: "TST_0001.jpg",
@@ -102,10 +114,23 @@ test("build-document removes editorial footnote markers only in derived document
       chapter: 40,
       verse: 11,
       original_sequence: "?³?",
-      cleaned_result: "",
+      cleaned_sequence: "",
       original_text: "yerba ?³?.",
       cleaned_text: "yerba.",
       reason: "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+      whether_interrogation_was_preserved: false,
+    },
+    {
+      image: "TST_0001.jpg",
+      book: "Génesis",
+      chapter: 40,
+      verse: 13,
+      original_sequence: "?¹?",
+      cleaned_sequence: "?",
+      original_text: "¿Qué has ?¹? visto",
+      cleaned_text: "¿Qué has? visto",
+      reason: "Marcador editorial eliminado preservando cierre interrogativo real.",
+      whether_interrogation_was_preserved: true,
     },
   ]);
   assert.equal(document.metadata.requires_manual_review, false);

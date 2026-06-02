@@ -30,10 +30,13 @@ function recordEditorialUncertaintySequenceRemoval(metadata, entry, sequences, o
       chapter: entry.chapter ?? null,
       verse: entry.verse ?? null,
       original_sequence: sequence.original_sequence,
-      cleaned_result: sequence.cleaned_result,
+      cleaned_sequence: sequence.cleaned_sequence,
       original_text: originalText,
       cleaned_text: cleanedText,
-      reason: "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+      reason: sequence.whether_interrogation_was_preserved
+        ? "Marcador editorial eliminado preservando cierre interrogativo real."
+        : "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+      whether_interrogation_was_preserved: sequence.whether_interrogation_was_preserved,
     });
   }
 }

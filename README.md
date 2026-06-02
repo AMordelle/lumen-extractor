@@ -288,7 +288,7 @@ Cuando una entrada de `uncertain_words`, `requires_review` o `review_notes` est�
 - no genera item final de tipo `uncertain_word` en `review-final`;
 - no modifica `output/pages_json/` ni `output/review/`;
 - deja trazabilidad en `metadata.editorial_uncertainties_filtered[]` con imagen, referencia, valor original y razón del filtrado.
-- si el marcador aparece como una secuencia visual envuelta (por ejemplo `?³?`), elimina la secuencia completa del texto derivado y registra la transformación en `metadata.editorial_uncertainty_sequences_removed[]` con `original_sequence`, `cleaned_result`, `original_text` y `cleaned_text`.
+- si el marcador aparece como una secuencia visual envuelta (por ejemplo `?³?`), elimina la secuencia completa del texto derivado salvo cuando exista una apertura `¿` pendiente antes de la secuencia; en ese caso conserva el cierre interrogativo real y registra la transformación en `metadata.editorial_uncertainty_sequences_removed[]` con `original_sequence`, `cleaned_sequence`, `original_text`, `cleaned_text` y `whether_interrogation_was_preserved`.
 
 Cuando una misma duda textual aparece en más de una señal del extractor (por ejemplo en `uncertain_words` y también en `review_notes`), `build-document` la consolida como una sola advertencia textual derivada y registra el merge en `metadata.review_signals_consolidated[]`. `review-final` vuelve a deduplicar por libro normalizado, capítulo, versículo, texto y tipo para mantener una lista humana mínima y evitar duplicados técnicos.
 

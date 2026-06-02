@@ -18,6 +18,21 @@ function uniqueValues(values) {
   return [...new Set(values.filter((value) => typeof value === "string" && value.trim() !== ""))];
 }
 
+function hasPendingOpeningInterrogation(text) {
+  const lastOpening = text.lastIndexOf("¿");
+  if (lastOpening === -1) return false;
+  const lastClosing = text.lastIndexOf("?");
+  return lastOpening > lastClosing;
+}
+
+function cleanedEditorialUncertaintySequence(originalSequence, precedingText) {
+  const preservesInterrogation = /\?/u.test(originalSequence) && hasPendingOpeningInterrogation(precedingText);
+  return {
+    cleaned_sequence: preservesInterrogation ? "?" : "",
+    whether_interrogation_was_preserved: preservesInterrogation,
+  };
+}
+
 export function cleanEditorialMarkers(text) {
   if (typeof text !== "string") return { text, markers: [], sequences: [] };
   const markers = [...text.matchAll(EDITORIAL_MARKER_PATTERN)].map((match) => match[0]);
@@ -26,9 +41,11 @@ export function cleanEditorialMarkers(text) {
   const sequences = [];
   const withoutEditorialUncertaintySequences = text.replace(
     EDITORIAL_UNCERTAINTY_SEQUENCE_PATTERN,
-    (match, leadingSpace, originalSequence) => {
-      sequences.push({ original_sequence: originalSequence, cleaned_result: "" });
-      return leadingSpace || "";
+    (match, leadingSpace, originalSequence, offset) => {
+      const sequenceStart = offset + leadingSpace.length;
+      const cleanedSequence = cleanedEditorialUncertaintySequence(originalSequence, text.slice(0, sequenceStart));
+      sequences.push({ original_sequence: originalSequence, ...cleanedSequence });
+      return `${leadingSpace || ""}${cleanedSequence.cleaned_sequence}`;
     },
   );
   const withoutWrappedMarkers = withoutEditorialUncertaintySequences.replace(WRAPPED_EDITORIAL_MARKER_PATTERN, "$1");
