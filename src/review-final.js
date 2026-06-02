@@ -112,6 +112,24 @@ function parseConnectionWarning(message) {
   };
 }
 
+function parseReviewSignalWarning(message) {
+  const match = String(message).match(/\ben\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu)
+    || String(message).match(/\bpara\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu);
+  if (!match) return null;
+  const [, image, bookRaw, chapterRaw, verseRaw] = match;
+  const toNumberOrNull = (value) => {
+    if (value === "null") return null;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isNaN(parsed) ? value : parsed;
+  };
+  return {
+    image,
+    book: bookRaw === "null" ? null : bookRaw,
+    chapter: toNumberOrNull(chapterRaw),
+    verse: toNumberOrNull(verseRaw),
+  };
+}
+
 function parseUnresolvedWarning(message) {
   const match = String(message).match(/fragmento en\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu);
   if (!match) return null;
@@ -133,6 +151,7 @@ function classifyWarning(message) {
   const value = String(message || "");
   if (/continuidad contradictoria/iu.test(value)) return "continuity_contradiction";
   if (/continuidad no resuelta|fragmento/iu.test(value)) return "continuity_unresolved";
+  if (/palabras inciertas|palabra incierta|nota de revisión|requires_review=true/iu.test(value)) return "uncertain_word";
   if (/continuidad aplicada con revisión pendiente/iu.test(value)) return "manual_review_required";
   if (/cap[ií]tulo|transici[oó]n/iu.test(value)) return "chapter_transition_warning";
   if (/estructura|estructural|duplicad|normaliz|fusion|referencia/iu.test(value)) return "structural_warning";
@@ -142,7 +161,11 @@ function classifyWarning(message) {
 
 function itemFromWarning(message, indexes) {
   const type = classifyWarning(message);
-  const parsed = type === "continuity_unresolved" ? parseUnresolvedWarning(message) : parseConnectionWarning(message);
+  const parsed = type === "continuity_unresolved"
+    ? parseUnresolvedWarning(message)
+    : type === "uncertain_word"
+      ? parseReviewSignalWarning(message)
+      : parseConnectionWarning(message);
   const verse = firstMatchingVerse(indexes, parsed || {});
   return {
     type,
