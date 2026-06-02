@@ -289,6 +289,8 @@ Cuando una entrada de `uncertain_words`, `requires_review` o `review_notes` est�
 - no modifica `output/pages_json/` ni `output/review/`;
 - deja trazabilidad en `metadata.editorial_uncertainties_filtered[]` con imagen, referencia, valor original y razón del filtrado.
 
+Cuando una misma duda textual aparece en más de una señal del extractor (por ejemplo en `uncertain_words` y también en `review_notes`), `build-document` la consolida como una sola advertencia textual derivada y registra el merge en `metadata.review_signals_consolidated[]`. `review-final` vuelve a deduplicar por libro normalizado, capítulo, versículo, texto y tipo para mantener una lista humana mínima y evitar duplicados técnicos.
+
 Si la incertidumbre mezcla un marcador editorial con una palabra dudosa real, o si una palabra real sigue siendo dudosa, la revisión humana se conserva. Esta normalización no corrige palabras, no moderniza grafías y no oculta incertidumbres textuales verdaderas.
 
 ## Auditor visual de fidelidad documental
@@ -461,7 +463,7 @@ El JSON contiene `document`, `requires_manual_review`, `items[]` y metadata con 
 - continuidades contradictorias;
 - continuidades no resueltas;
 - versículos cuyo texto final conserve señales explícitas de revisión o incertidumbre;
-- incertidumbres textuales derivadas desde `uncertain_words`, `requires_review` o `review_notes` que no sean exclusivamente editoriales;
+- incertidumbres textuales derivadas y consolidadas desde `uncertain_words`, `requires_review` o `review_notes` que no sean exclusivamente editoriales;
 - referencias pendientes que sobrevivieron al ensamblado (`book`, `chapter` o `verse` nulos).
 
 Clasificaciones usadas en `items[].type`:
@@ -474,7 +476,7 @@ Clasificaciones usadas en `items[].type`:
 - `manual_review_required`;
 - `other`.
 
-No se incluyen continuidades resueltas correctamente, fragmentos ya reconstruidos, marcadores editoriales ya eliminados, incertidumbres formadas solo por llamadas editoriales reconocibles ni warnings históricos del extractor que no estén presentes en el documento final.
+No se incluyen continuidades resueltas correctamente, fragmentos ya reconstruidos, marcadores editoriales ya eliminados, incertidumbres formadas solo por llamadas editoriales reconocibles, motivos editoriales residuales ni warnings históricos del extractor que no estén presentes en el documento final. Si varios motivos describen el mismo problema textual en la misma referencia, `review-final` los combina en un único item con `reason` consolidado.
 
 
 ## Constructor de continuidad documental entre páginas (PR10)

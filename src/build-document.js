@@ -324,21 +324,31 @@ function recordDerivedReviewSignals(metadata, entry) {
   for (const word of signals.editorialUncertainWords) {
     recordEditorialUncertaintyFiltered(metadata, entry, word, "Marcador editorial reconocible filtrado como incertidumbre no textual.");
   }
+  for (const word of signals.mixedEditorialUncertainWords) {
+    recordEditorialUncertaintyFiltered(metadata, entry, word, "Marcador editorial removido de incertidumbre textual mixta.");
+  }
   for (const note of signals.editorialReviewNotes) {
     recordEditorialUncertaintyFiltered(metadata, entry, null, `Nota de revisión editorial filtrada: ${note}`);
   }
 
-  if (signals.textualUncertainWords.length) {
-    addWarning(metadata, `Palabras inciertas detectadas en ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}): ${signals.textualUncertainWords.join(", ")}.`);
-  }
+  const mergedReasons = [];
+  if (signals.textualUncertainWords.length) mergedReasons.push(`palabras inciertas: ${signals.textualUncertainWords.join(", ")}`);
+  if (signals.textualReviewNotes.length) mergedReasons.push(`notas: ${signals.textualReviewNotes.join("; ")}`);
+  if (entry.requires_review === true && !signals.requiresReviewForEditorialOnly && !signals.hasTextualSignals) mergedReasons.push("requires_review=true");
+  if (!mergedReasons.length) return;
 
-  for (const note of signals.textualReviewNotes) {
-    addWarning(metadata, `Nota de revisión en ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}): ${note}`);
-  }
+  const finalReason = `Revisión textual en ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}): ${mergedReasons.join("; ")}.`;
+  addWarning(metadata, finalReason);
 
-  if (entry.requires_review === true && !signals.requiresReviewForEditorialOnly && !signals.hasTextualSignals) {
-    addWarning(metadata, `El extractor marcó requires_review=true para ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}).`);
-  }
+  if (!metadata.review_signals_consolidated) metadata.review_signals_consolidated = [];
+  metadata.review_signals_consolidated.push({
+    image: entry.image,
+    book: entry.book ?? null,
+    chapter: entry.chapter ?? null,
+    verse: entry.verse ?? null,
+    merged_reasons: mergedReasons,
+    final_reason: finalReason,
+  });
 }
 
 function upsertVerse(books, booksMap, entry, text, sources, metadata) {
@@ -462,6 +472,7 @@ async function main() {
     requires_manual_review: false,
     editorial_markers_removed: [],
     editorial_uncertainties_filtered: [],
+    review_signals_consolidated: [],
     local_documentary_continuities: [],
   };
   const normalizedInputs = (await Promise.all(args.map(normalizeInputArg))).filter(Boolean);

@@ -124,17 +124,19 @@ test("build-document filters editorial-only uncertainties but preserves textual 
   assert.equal(document.books[0].chapters[0].verses[1].text, "Texto con subíndice limpio");
   assert.deepEqual(
     document.metadata.editorial_uncertainties_filtered.map((item) => item.original_uncertain_word),
-    ["?¹?", null, "₃", null],
+    ["?¹?", null, "₃", null, "dudosa†"],
   );
   assert.ok(document.metadata.editorial_uncertainties_filtered.every((item) => item.reason.includes("editorial")));
   assert.equal(document.metadata.requires_manual_review, true);
   assert.equal(review.requires_manual_review, true);
-  assert.equal(uncertainItems.length, 5);
+  assert.equal(uncertainItems.length, 2);
   assert.ok(!uncertainItems.some((item) => item.verse === 1));
   assert.ok(!uncertainItems.some((item) => item.verse === 2));
   assert.ok(uncertainItems.some((item) => item.verse === 3 && item.reason.includes("dudosa")));
   assert.ok(uncertainItems.some((item) => item.verse === 3 && item.reason.includes("palabra borrosa")));
-  assert.ok(uncertainItems.some((item) => item.verse === 4 && item.reason.includes("dudosa†")));
+  assert.ok(uncertainItems.some((item) => item.verse === 4 && item.reason.includes("dudosa")));
+  assert.ok(!uncertainItems.some((item) => item.verse === 4 && item.reason.includes("†")));
+  assert.equal(document.metadata.review_signals_consolidated.length, 2);
 });
 
 test("editorial-only uncertainty signals do not activate final manual review", async () => {

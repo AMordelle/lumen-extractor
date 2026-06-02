@@ -14,6 +14,10 @@ const EDITORIAL_UNCERTAINTY_WRAPPER_PATTERN = /[\s?¿!¡.,;:()[\]{}<>«»"'“�
 const EDITORIAL_NOTE_PATTERN = /\b(?:nota|notas|llamada|llamadas|pie|super[ií]ndice|sub[ií]ndice|marcador(?:es)?|signo(?:s)? pequeñ[oa]s?|referencia(?:s)? editorial(?:es)?)\b/iu;
 const TEXTUAL_UNCERTAINTY_NOTE_PATTERN = /\b(?:palabra|texto|lectura|letra|ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|ambigu[ao]s?|incomplet[ao]s?|cortad[ao]s?)\b/iu;
 
+function uniqueValues(values) {
+  return [...new Set(values.filter((value) => typeof value === "string" && value.trim() !== ""))];
+}
+
 export function cleanEditorialMarkers(text) {
   if (typeof text !== "string") return { text, markers: [] };
   const markers = [...text.matchAll(EDITORIAL_MARKER_PATTERN)].map((match) => match[0]);
@@ -37,12 +41,34 @@ export function isEditorialReviewNoteOnly(note) {
   return EDITORIAL_NOTE_PATTERN.test(note) && !TEXTUAL_UNCERTAINTY_NOTE_PATTERN.test(note);
 }
 
+export function isEditorialReviewReasonOnly(reason) {
+  if (typeof reason !== "string") return false;
+  const detail = reason.includes(":") ? reason.slice(reason.lastIndexOf(":") + 1).trim() : reason.trim();
+  return isEditorialMarkerOnly(detail) || isEditorialReviewNoteOnly(detail);
+}
+
+export function normalizeTextualUncertainWord(word) {
+  if (typeof word !== "string" || word.trim() === "") return null;
+  if (isEditorialMarkerOnly(word)) return null;
+  if (!EDITORIAL_MARKER_TEST_PATTERN.test(word)) return word.trim();
+
+  const cleaned = cleanEditorialMarkers(word).text.replace(EDITORIAL_UNCERTAINTY_WRAPPER_PATTERN, "").trim();
+  return cleaned || word.trim();
+}
+
 export function splitVerseReviewSignals({ uncertainWords = [], reviewNotes = [], requiresReview = false } = {}) {
   const editorialUncertainWords = [];
   const textualUncertainWords = [];
+  const mixedEditorialUncertainWords = [];
   for (const word of Array.isArray(uncertainWords) ? uncertainWords : []) {
-    if (isEditorialMarkerOnly(word)) editorialUncertainWords.push(word);
-    else textualUncertainWords.push(word);
+    if (isEditorialMarkerOnly(word)) {
+      editorialUncertainWords.push(word);
+      continue;
+    }
+
+    const normalizedWord = normalizeTextualUncertainWord(word);
+    if (normalizedWord) textualUncertainWords.push(normalizedWord);
+    if (EDITORIAL_MARKER_TEST_PATTERN.test(word)) mixedEditorialUncertainWords.push(word);
   }
 
   const editorialReviewNotes = [];
@@ -52,15 +78,18 @@ export function splitVerseReviewSignals({ uncertainWords = [], reviewNotes = [],
     else textualReviewNotes.push(note);
   }
 
+  const uniqueTextualUncertainWords = uniqueValues(textualUncertainWords);
+  const uniqueTextualReviewNotes = uniqueValues(textualReviewNotes);
   const hasEditorialOnlySignals = editorialUncertainWords.length > 0 || editorialReviewNotes.length > 0;
-  const hasTextualSignals = textualUncertainWords.length > 0 || textualReviewNotes.length > 0;
+  const hasTextualSignals = uniqueTextualUncertainWords.length > 0 || uniqueTextualReviewNotes.length > 0;
   const requiresReviewForEditorialOnly = requiresReview === true && hasEditorialOnlySignals && !hasTextualSignals;
 
   return {
-    editorialUncertainWords,
-    textualUncertainWords,
-    editorialReviewNotes,
-    textualReviewNotes,
+    editorialUncertainWords: uniqueValues(editorialUncertainWords),
+    textualUncertainWords: uniqueTextualUncertainWords,
+    mixedEditorialUncertainWords: uniqueValues(mixedEditorialUncertainWords),
+    editorialReviewNotes: uniqueValues(editorialReviewNotes),
+    textualReviewNotes: uniqueTextualReviewNotes,
     hasTextualSignals,
     hasEditorialOnlySignals,
     requiresReviewForEditorialOnly,

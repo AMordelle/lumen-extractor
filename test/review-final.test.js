@@ -143,3 +143,54 @@ test("review-final creates an empty official view for clean documents", async ()
   await access(result.jsonPath);
   await access(result.mdPath);
 });
+
+test("review-final consolidates duplicate textual signals and filters residual editorial reasons", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-review-final-pr19-fix-"));
+  const documentPath = await writeDocument(cwd, "PR19_FIX", {
+    books: [
+      {
+        book: "Génesis",
+        chapters: [
+          {
+            chapter: 2,
+            verses: [
+              {
+                verse: 1,
+                text: "Palabra dudosa",
+                sources: [{ image: "PR19_FIX.jpg", position: "complete_on_page" }],
+              },
+              {
+                verse: 2,
+                text: "Texto limpio",
+                sources: [{ image: "PR19_FIX.jpg", position: "complete_on_page" }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    metadata: {
+      warnings: [
+        "Palabras inciertas detectadas en PR19_FIX.jpg (Génesis/2/1): dudosa.",
+        "Nota de revisión en PR19_FIX.jpg (Génesis/2/1): palabra borrosa",
+        "Nota de revisión en PR19_FIX.jpg (Génesis/2/2): llamada de nota al pie pequeña",
+        "Palabras inciertas detectadas en PR19_FIX.jpg (Génesis/2/2): ?¹?.",
+      ],
+      requires_manual_review: true,
+      editorial_uncertainties_filtered: [],
+      review_signals_consolidated: [],
+    },
+  });
+
+  const result = await runReviewFinal(cwd, documentPath);
+  const uncertainItems = result.json.items.filter((item) => item.type === "uncertain_word");
+
+  assert.equal(result.json.metadata.total_items, 1);
+  assert.equal(uncertainItems.length, 1);
+  assert.equal(uncertainItems[0].verse, 1);
+  assert.match(uncertainItems[0].reason, /dudosa/u);
+  assert.match(uncertainItems[0].reason, /palabra borrosa/u);
+  assert.ok(!result.json.items.some((item) => item.verse === 2));
+  assert.equal(result.json.metadata.review_signals_consolidated.length, 1);
+  assert.equal(result.json.metadata.editorial_uncertainties_filtered.length, 2);
+});

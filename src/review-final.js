@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isEditorialReviewReasonOnly } from "./editorial-uncertainties.js";
 
 const REVIEW_FINAL_DIR = path.join("output", "review-final");
 
@@ -210,16 +211,53 @@ function itemFromReviewSignal(verse, reason) {
   };
 }
 
-function dedupeItems(items) {
-  const seen = new Set();
-  const output = [];
+function reviewItemKey(item) {
+  return JSON.stringify([
+    item.type,
+    normalizeBookName(item.book),
+    item.chapter ?? null,
+    item.verse ?? null,
+    item.text ?? "",
+  ]);
+}
+
+function consolidateItems(items) {
+  const byKey = new Map();
+  const consolidated = [];
+  const filteredEditorial = [];
+
   for (const item of items) {
-    const key = JSON.stringify([item.type, item.book, item.chapter, item.verse, item.reason, item.text]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    output.push(item);
+    if (item.type === "uncertain_word" && isEditorialReviewReasonOnly(item.reason)) {
+      filteredEditorial.push(item);
+      continue;
+    }
+
+    const key = reviewItemKey(item);
+    const existing = byKey.get(key);
+    if (!existing) {
+      const copy = { ...item };
+      byKey.set(key, { item: copy, reasons: [item.reason].filter(Boolean) });
+      consolidated.push(copy);
+      continue;
+    }
+
+    if (item.reason && !existing.reasons.includes(item.reason)) existing.reasons.push(item.reason);
+    existing.item.reason = existing.reasons.join(" | ");
   }
-  return output;
+
+  const reviewSignalsConsolidated = [...byKey.values()]
+    .filter((entry) => entry.reasons.length > 1)
+    .map((entry) => ({
+      book: entry.item.book,
+      chapter: entry.item.chapter,
+      verse: entry.item.verse,
+      type: entry.item.type,
+      text: entry.item.text,
+      merged_reasons: entry.reasons,
+      final_reason: entry.item.reason,
+    }));
+
+  return { items: consolidated, reviewSignalsConsolidated, filteredEditorial };
 }
 
 function buildReviewFinal(documentPayload, stem) {
@@ -254,14 +292,28 @@ function buildReviewFinal(documentPayload, stem) {
     });
   }
 
-  const deduped = dedupeItems(items);
+  const consolidated = consolidateItems(items);
   return {
     document: stem,
-    requires_manual_review: metadata.requires_manual_review === true || deduped.length > 0,
-    items: deduped,
+    requires_manual_review: consolidated.items.length > 0,
+    items: consolidated.items,
     metadata: {
-      total_items: deduped.length,
+      total_items: consolidated.items.length,
       generated_at: new Date().toISOString(),
+      review_signals_consolidated: [
+        ...(Array.isArray(metadata.review_signals_consolidated) ? metadata.review_signals_consolidated : []),
+        ...consolidated.reviewSignalsConsolidated,
+      ],
+      editorial_uncertainties_filtered: [
+        ...(Array.isArray(metadata.editorial_uncertainties_filtered) ? metadata.editorial_uncertainties_filtered : []),
+        ...consolidated.filteredEditorial.map((item) => ({
+          book: item.book,
+          chapter: item.chapter,
+          verse: item.verse,
+          original_uncertain_word: item.reason,
+          reason: "Motivo editorial residual filtrado en review-final.",
+        })),
+      ],
     },
   };
 }
