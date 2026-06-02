@@ -1,8 +1,8 @@
 const EDITORIAL_MARKER_CHAR_CLASS = "¹²³⁴⁵⁶⁷⁸⁹⁰₀₁₂₃₄₅₆₇₈₉*†‡";
 const EDITORIAL_MARKER_PATTERN = new RegExp(`[${EDITORIAL_MARKER_CHAR_CLASS}]`, "gu");
 const EDITORIAL_MARKER_TEST_PATTERN = new RegExp(`[${EDITORIAL_MARKER_CHAR_CLASS}]`, "u");
-const STANDALONE_EDITORIAL_MARKER_TOKEN_PATTERN = new RegExp(
-  `(^|\\s)[?¿!¡\\[\\](){}"'“”‘’]*[${EDITORIAL_MARKER_CHAR_CLASS}]+[?¿!¡\\[\\](){}"'“”‘’]*(?=\\s|$)`,
+const EDITORIAL_UNCERTAINTY_SEQUENCE_PATTERN = new RegExp(
+  `(^|\\s)([?¿!¡\\[\\](){}"'“”‘’]*[${EDITORIAL_MARKER_CHAR_CLASS}]+[?¿!¡\\[\\](){}"'“”‘’]*)(?=\\s|[.,;:!?¿¡)]|$)`,
   "gu",
 );
 const WRAPPED_EDITORIAL_MARKER_PATTERN = new RegExp(
@@ -19,14 +19,25 @@ function uniqueValues(values) {
 }
 
 export function cleanEditorialMarkers(text) {
-  if (typeof text !== "string") return { text, markers: [] };
+  if (typeof text !== "string") return { text, markers: [], sequences: [] };
   const markers = [...text.matchAll(EDITORIAL_MARKER_PATTERN)].map((match) => match[0]);
-  if (!markers.length) return { text, markers: [] };
+  if (!markers.length) return { text, markers: [], sequences: [] };
 
-  const withoutStandaloneTokens = text.replace(STANDALONE_EDITORIAL_MARKER_TOKEN_PATTERN, (match, leadingSpace) => leadingSpace || "");
-  const withoutWrappedMarkers = withoutStandaloneTokens.replace(WRAPPED_EDITORIAL_MARKER_PATTERN, "$1");
-  const cleaned = withoutWrappedMarkers.replace(EDITORIAL_MARKER_PATTERN, "").replace(MULTIPLE_SPACES_PATTERN, " ").trim();
-  return { text: cleaned, markers: [...new Set(markers)] };
+  const sequences = [];
+  const withoutEditorialUncertaintySequences = text.replace(
+    EDITORIAL_UNCERTAINTY_SEQUENCE_PATTERN,
+    (match, leadingSpace, originalSequence) => {
+      sequences.push({ original_sequence: originalSequence, cleaned_result: "" });
+      return leadingSpace || "";
+    },
+  );
+  const withoutWrappedMarkers = withoutEditorialUncertaintySequences.replace(WRAPPED_EDITORIAL_MARKER_PATTERN, "$1");
+  const cleaned = withoutWrappedMarkers
+    .replace(EDITORIAL_MARKER_PATTERN, "")
+    .replace(/\s+([.,;:!?])/gu, "$1")
+    .replace(MULTIPLE_SPACES_PATTERN, " ")
+    .trim();
+  return { text: cleaned, markers: [...new Set(markers)], sequences };
 }
 
 export function isEditorialMarkerOnly(value) {

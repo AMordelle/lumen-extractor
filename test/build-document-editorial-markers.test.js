@@ -40,6 +40,8 @@ test("build-document removes editorial footnote markers only in derived document
     { verse: 8, text: "interpretacion ?²? referidme" },
     { verse: 9, text: "palabra† siguiente" },
     { verse: 10, text: "100 años" },
+    { verse: 11, text: "yerba ?³?." },
+    { verse: 12, text: "¿Qué has visto?" },
   ]);
   const originalPageJson = await readFile(pagePath, "utf8");
 
@@ -49,6 +51,8 @@ test("build-document removes editorial footnote markers only in derived document
   assert.equal(verses[0].text, "interpretacion referidme");
   assert.equal(verses[1].text, "palabra siguiente");
   assert.equal(verses[2].text, "100 años");
+  assert.equal(verses[3].text, "yerba.");
+  assert.equal(verses[4].text, "¿Qué has visto?");
   assert.equal(await readFile(pagePath, "utf8"), originalPageJson);
 
   assert.deepEqual(document.metadata.editorial_markers_removed, [
@@ -69,6 +73,39 @@ test("build-document removes editorial footnote markers only in derived document
       markers: ["†"],
       original_text: "palabra† siguiente",
       cleaned_text: "palabra siguiente",
+    },
+    {
+      image: "TST_0001.jpg",
+      book: "Génesis",
+      chapter: 40,
+      verse: 11,
+      markers: ["³"],
+      original_text: "yerba ?³?.",
+      cleaned_text: "yerba.",
+    },
+  ]);
+  assert.deepEqual(document.metadata.editorial_uncertainty_sequences_removed, [
+    {
+      image: "TST_0001.jpg",
+      book: "Génesis",
+      chapter: 40,
+      verse: 8,
+      original_sequence: "?²?",
+      cleaned_result: "",
+      original_text: "interpretacion ?²? referidme",
+      cleaned_text: "interpretacion referidme",
+      reason: "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+    },
+    {
+      image: "TST_0001.jpg",
+      book: "Génesis",
+      chapter: 40,
+      verse: 11,
+      original_sequence: "?³?",
+      cleaned_result: "",
+      original_text: "yerba ?³?.",
+      cleaned_text: "yerba.",
+      reason: "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
     },
   ]);
   assert.equal(document.metadata.requires_manual_review, false);

@@ -21,6 +21,23 @@ function recordEditorialMarkerRemoval(metadata, entry, markers, originalText, cl
   });
 }
 
+function recordEditorialUncertaintySequenceRemoval(metadata, entry, sequences, originalText, cleanedText) {
+  if (!metadata.editorial_uncertainty_sequences_removed) metadata.editorial_uncertainty_sequences_removed = [];
+  for (const sequence of sequences) {
+    metadata.editorial_uncertainty_sequences_removed.push({
+      image: entry.image,
+      book: entry.book ?? null,
+      chapter: entry.chapter ?? null,
+      verse: entry.verse ?? null,
+      original_sequence: sequence.original_sequence,
+      cleaned_result: sequence.cleaned_result,
+      original_text: originalText,
+      cleaned_text: cleanedText,
+      reason: "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+    });
+  }
+}
+
 function usage() {
   console.log("Uso: npm run build-document -- <inputs>");
   console.log("Ejemplo: npm run build-document -- output/ranges/AI156_0018__AI156_0073.range.json");
@@ -357,6 +374,7 @@ function upsertVerse(books, booksMap, entry, text, sources, metadata) {
   const cleaned = cleanEditorialMarkers(text);
   if (cleaned.markers.length) {
     recordEditorialMarkerRemoval(metadata, entry, cleaned.markers, originalText, cleaned.text);
+    if (cleaned.sequences.length) recordEditorialUncertaintySequenceRemoval(metadata, entry, cleaned.sequences, originalText, cleaned.text);
     text = cleaned.text;
   }
 
@@ -472,6 +490,7 @@ async function main() {
     requires_manual_review: false,
     editorial_markers_removed: [],
     editorial_uncertainties_filtered: [],
+    editorial_uncertainty_sequences_removed: [],
     review_signals_consolidated: [],
     local_documentary_continuities: [],
   };
