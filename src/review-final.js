@@ -152,12 +152,16 @@ function classifyWarning(message) {
   const value = String(message || "");
   if (/continuidad contradictoria/iu.test(value)) return "continuity_contradiction";
   if (/continuidad no resuelta|fragmento/iu.test(value)) return "continuity_unresolved";
-  if (/palabras inciertas|palabra incierta|nota de revisión|requires_review=true/iu.test(value)) return "uncertain_word";
+  if (/revisión textual|palabras inciertas|palabra incierta|nota de revisión|requires_review=true/iu.test(value)) return "uncertain_word";
   if (/continuidad aplicada con revisión pendiente/iu.test(value)) return "manual_review_required";
   if (/cap[ií]tulo|transici[oó]n/iu.test(value)) return "chapter_transition_warning";
   if (/estructura|estructural|duplicad|normaliz|fusion|referencia/iu.test(value)) return "structural_warning";
   if (/manual|revisi[oó]n/iu.test(value)) return "manual_review_required";
   return "other";
+}
+
+function itemImage(parsed, verse) {
+  return parsed?.image ?? parsed?.fromImage ?? verse?.sources?.find((source) => source?.image)?.image ?? null;
 }
 
 function itemFromWarning(message, indexes) {
@@ -173,6 +177,7 @@ function itemFromWarning(message, indexes) {
     book: verse?.book ?? parsed?.book ?? null,
     chapter: verse?.chapter ?? parsed?.chapter ?? null,
     verse: verse?.verse ?? parsed?.verse ?? null,
+    image: itemImage(parsed, verse),
     reason: message,
     text: verse?.text ?? "",
     source: "document-warning",
@@ -185,6 +190,7 @@ function itemFromPendingReference(verse) {
     book: verse.book,
     chapter: verse.chapter,
     verse: verse.verse,
+    image: verse.sources?.find((source) => source?.image)?.image ?? null,
     reason: `Referencia pendiente en documento final (${stringifyReferenceParts(verse.book, verse.chapter, verse.verse)}).`,
     text: verse.text,
     source: "document-reference",
@@ -205,10 +211,27 @@ function itemFromReviewSignal(verse, reason) {
     book: verse.book,
     chapter: verse.chapter,
     verse: verse.verse,
+    image: verse.sources?.find((source) => source?.image)?.image ?? null,
     reason,
     text: verse.text,
     source: "document-text",
   };
+}
+
+function normalizeReason(reason) {
+  return String(reason || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function hasDocumentReference(item) {
+  return item.book !== null || item.chapter !== null || item.verse !== null;
+}
+
+function reviewProblemSignature(item) {
+  const normalizedReason = normalizeReason(item.reason);
+  if (item.type === "uncertain_word" && hasDocumentReference(item) && /^(palabras inciertas|nota de revision|revision textual|el texto final conserva)\b/u.test(normalizedReason)) {
+    return "textual_extractor_signal";
+  }
+  return normalizedReason;
 }
 
 function reviewItemKey(item) {
@@ -217,7 +240,9 @@ function reviewItemKey(item) {
     normalizeBookName(item.book),
     item.chapter ?? null,
     item.verse ?? null,
+    item.image ?? null,
     item.text ?? "",
+    reviewProblemSignature(item),
   ]);
 }
 
@@ -252,6 +277,7 @@ function consolidateItems(items) {
       chapter: entry.item.chapter,
       verse: entry.item.verse,
       type: entry.item.type,
+      image: entry.item.image ?? null,
       text: entry.item.text,
       merged_reasons: entry.reasons,
       final_reason: entry.item.reason,
@@ -310,6 +336,7 @@ function buildReviewFinal(documentPayload, stem) {
           book: item.book,
           chapter: item.chapter,
           verse: item.verse,
+          image: item.image ?? null,
           original_uncertain_word: item.reason,
           reason: "Motivo editorial residual filtrado en review-final.",
         })),
