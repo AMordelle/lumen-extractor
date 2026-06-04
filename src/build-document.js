@@ -216,6 +216,15 @@ function sameDocumentaryUnit(prev, next) {
     && prev.chapter === next.chapter;
 }
 
+function sameLocalColumnUnit(prev, next) {
+  return prev.image === next.image
+    && prev.sectionIndex !== next.sectionIndex
+    && normalizeBookName(prev.book) !== null
+    && normalizeBookName(prev.book) === normalizeBookName(next.book)
+    && prev.chapter !== null
+    && prev.chapter === next.chapter;
+}
+
 function hasTerminalPunctuation(text) {
   if (typeof text !== "string") return false;
   return /[.!?;:¿¡)]\s*$/u.test(text.trimEnd());
@@ -227,6 +236,10 @@ function hasFragmentStartMarker(entry) {
 
 function hasFragmentEndMarker(entry) {
   return entry.is_partial === true || entry.position === "continues_on_next_page" || /[-–—]\s*$/u.test(String(entry.text || "").trimEnd());
+}
+
+function hasLocalColumnCompatibleEnd(entry) {
+  return hasFragmentEndMarker(entry) || !hasTerminalPunctuation(entry.text);
 }
 
 function joinLocalFragmentText(previousText, nextText) {
@@ -271,6 +284,27 @@ function assessLocalContinuity(prev, next) {
   };
 }
 
+function assessLocalColumnContinuity(prev, next) {
+  if (!sameLocalColumnUnit(prev, next)) return null;
+  if (!Number.isInteger(prev.verse)) return null;
+  if (next.verse !== null) return null;
+  if (!hasFragmentStartMarker(next)) return null;
+  if (!hasLocalColumnCompatibleEnd(prev)) return null;
+
+  const structuralSignals = ["same_image", "same_book", "same_chapter", "inherited_reference_fragment", "next_fragment_marker"];
+  if (hasFragmentEndMarker(prev)) structuralSignals.push("previous_fragment_marker");
+  if (!hasTerminalPunctuation(prev.text)) structuralSignals.push("previous_open_ending");
+
+  return {
+    book: prev.book,
+    chapter: prev.chapter,
+    verse: prev.verse,
+    resolvedText: joinLocalFragmentText(prev.text, next.text),
+    evidence: structuralSignals,
+    reason: "Continuidad local resuelta dentro de la misma imagen entre fragmento numerado y fragmento sin número.",
+  };
+}
+
 function registerLocalContinuity(metadata, prev, next, resolved) {
   metadata.local_documentary_continuities.push({
     reference: {
@@ -312,6 +346,42 @@ function registerLocalContinuity(metadata, prev, next, resolved) {
   });
 }
 
+
+function registerLocalColumnContinuity(metadata, prev, next, resolved) {
+  if (!metadata.local_column_continuities_resolved) metadata.local_column_continuities_resolved = [];
+  metadata.local_column_continuities_resolved.push({
+    image: prev.image,
+    book: resolved.book ?? null,
+    chapter: resolved.chapter ?? null,
+    verse: resolved.verse ?? null,
+    absorbed_fragment_reference: {
+      book: next.book ?? null,
+      chapter: next.chapter ?? null,
+      verse: next.verse ?? null,
+      position: next.position ?? null,
+    },
+    source_positions: [
+      { image: prev.image, section_index: prev.sectionIndex, verse_index: prev.verseIndex, position: prev.position ?? null },
+      { image: next.image, section_index: next.sectionIndex, verse_index: next.verseIndex, position: next.position ?? null },
+    ],
+    original_text_parts: [prev.text, next.text],
+    final_text: resolved.resolvedText,
+    reason: resolved.reason,
+  });
+}
+
+function mergeReviewSignalsForLocalContinuity(prev, next, resolved) {
+  return {
+    ...prev,
+    book: resolved.book,
+    chapter: resolved.chapter,
+    verse: resolved.verse,
+    text: resolved.resolvedText,
+    uncertain_words: [...prev.uncertain_words, ...next.uncertain_words],
+    review_notes: [...prev.review_notes, ...next.review_notes],
+    requires_review: prev.requires_review === true || next.requires_review === true,
+  };
+}
 
 function findNextProcessedPageIndex(flatVerses, pageIndex) {
   for (const candidate of flatVerses) {
@@ -498,6 +568,20 @@ function materializeDocument(flatVerses, byConnection, metadata) {
     }
 
     const nextEntry = flatVerses[i + 1];
+    const localColumnContinuity = nextEntry && !absorbedTargetFragments.has(localFragmentId(nextEntry))
+      ? assessLocalColumnContinuity(entry, nextEntry)
+      : null;
+    if (localColumnContinuity) {
+      absorbedLocalFragments.add(localFragmentId(nextEntry));
+      registerLocalColumnContinuity(metadata, entry, nextEntry, localColumnContinuity);
+      const sources = [
+        { image: entry.image, position: entry.position || "local_column_fragment_start", section_index: entry.sectionIndex, verse_index: entry.verseIndex },
+        { image: nextEntry.image, position: nextEntry.position || "local_column_fragment_continuation", section_index: nextEntry.sectionIndex, verse_index: nextEntry.verseIndex },
+      ];
+      upsertVerse(books, booksMap, mergeReviewSignalsForLocalContinuity(entry, nextEntry, localColumnContinuity), localColumnContinuity.resolvedText, sources, metadata);
+      continue;
+    }
+
     const localContinuity = nextEntry && !absorbedTargetFragments.has(localFragmentId(nextEntry))
       ? assessLocalContinuity(entry, nextEntry)
       : null;
@@ -508,7 +592,7 @@ function materializeDocument(flatVerses, byConnection, metadata) {
         { image: entry.image, position: entry.position || "local_fragment_start", section_index: entry.sectionIndex, verse_index: entry.verseIndex },
         { image: nextEntry.image, position: nextEntry.position || "local_fragment_continuation", section_index: nextEntry.sectionIndex, verse_index: nextEntry.verseIndex },
       ];
-      upsertVerse(books, booksMap, { ...entry, book: localContinuity.book, chapter: localContinuity.chapter, verse: localContinuity.verse }, localContinuity.resolvedText, sources, metadata);
+      upsertVerse(books, booksMap, mergeReviewSignalsForLocalContinuity(entry, nextEntry, localContinuity), localContinuity.resolvedText, sources, metadata);
       continue;
     }
 
@@ -547,6 +631,7 @@ async function main() {
     editorial_uncertainty_sequences_removed: [],
     review_signals_consolidated: [],
     local_documentary_continuities: [],
+    local_column_continuities_resolved: [],
     false_positive_continuities_resolved: [],
   };
   const normalizedInputs = (await Promise.all(args.map(normalizeInputArg))).filter(Boolean);

@@ -151,8 +151,8 @@ function parseUnresolvedWarning(message) {
 function classifyWarning(message) {
   const value = String(message || "");
   if (/continuidad contradictoria/iu.test(value)) return "continuity_contradiction";
-  if (/continuidad no resuelta|fragmento/iu.test(value)) return "continuity_unresolved";
   if (/revisión textual|palabras inciertas|palabra incierta|nota de revisión|requires_review=true/iu.test(value)) return "uncertain_word";
+  if (/continuidad no resuelta|fragmento/iu.test(value)) return "continuity_unresolved";
   if (/continuidad aplicada con revisión pendiente/iu.test(value)) return "manual_review_required";
   if (/cap[ií]tulo|transici[oó]n/iu.test(value)) return "chapter_transition_warning";
   if (/estructura|estructural|duplicad|normaliz|fusion|referencia/iu.test(value)) return "structural_warning";
