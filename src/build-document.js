@@ -312,6 +312,52 @@ function registerLocalContinuity(metadata, prev, next, resolved) {
   });
 }
 
+
+function findNextProcessedPageIndex(flatVerses, pageIndex) {
+  for (const candidate of flatVerses) {
+    if (candidate.pageIndex > pageIndex) return candidate.pageIndex;
+  }
+  return null;
+}
+
+function firstCompatibleEntryOnPage(flatVerses, pageIndex, entry) {
+  const normBook = normalizeBookName(entry.book);
+  if (!normBook || entry.chapter === null) return null;
+  return flatVerses.find((candidate) => candidate.pageIndex === pageIndex
+    && normalizeBookName(candidate.book) === normBook
+    && candidate.chapter === entry.chapter) || null;
+}
+
+function nextPageStartsWithNextNumberedVerse(entry, flatVerses) {
+  if (entry.verse === null || !Number.isInteger(entry.verse)) return null;
+  if (entry.position !== "continues_on_next_page") return null;
+
+  const nextPageIndex = findNextProcessedPageIndex(flatVerses, entry.pageIndex);
+  if (nextPageIndex === null) return null;
+
+  const firstCompatible = firstCompatibleEntryOnPage(flatVerses, nextPageIndex, entry);
+  if (!firstCompatible) return null;
+  if (firstCompatible.verse !== entry.verse + 1) return null;
+
+  return { nextPageIndex, firstCompatible };
+}
+
+function recordFalsePositiveContinuityResolved(metadata, entry, resolution) {
+  if (!metadata.false_positive_continuities_resolved) metadata.false_positive_continuities_resolved = [];
+  metadata.false_positive_continuities_resolved.push({
+    image: entry.image,
+    book: entry.book ?? null,
+    chapter: entry.chapter ?? null,
+    verse: entry.verse ?? null,
+    position: entry.position ?? null,
+    next_image: resolution.firstCompatible.image,
+    next_book: resolution.firstCompatible.book ?? null,
+    next_chapter: resolution.firstCompatible.chapter ?? null,
+    next_verse: resolution.firstCompatible.verse ?? null,
+    reason: "Continuidad descartada porque la siguiente página inicia con el siguiente versículo numerado.",
+  });
+}
+
 function findContinuityForEntry(entry, byConnection) {
   if (entry.verse === null) return null;
   for (const c of byConnection.values()) {
@@ -419,7 +465,12 @@ function materializeDocument(flatVerses, byConnection, metadata) {
     const localId = localFragmentId(entry);
     if (absorbedTargetFragments.has(localId) || absorbedLocalFragments.has(localId)) continue;
 
-    const c = findContinuityForEntry(entry, byConnection);
+    const falsePositiveContinuity = nextPageStartsWithNextNumberedVerse(entry, flatVerses);
+    if (falsePositiveContinuity) {
+      recordFalsePositiveContinuityResolved(metadata, entry, falsePositiveContinuity);
+    }
+
+    const c = falsePositiveContinuity ? null : findContinuityForEntry(entry, byConnection);
     if (c && !consumedConnection.has(connectionKey(c))) {
       const connId = connectionKey(c);
       consumedConnection.add(connId);
@@ -462,7 +513,7 @@ function materializeDocument(flatVerses, byConnection, metadata) {
     }
 
     const isUnresolvedPartial = entry.is_partial || entry.position === "continues_on_next_page" || (entry.verse === null && (entry.position === "continues_from_previous_page" || entry.position === "fragment_without_visible_number"));
-    if (isUnresolvedPartial) {
+    if (isUnresolvedPartial && !falsePositiveContinuity) {
       addWarning(metadata, `Continuidad no resuelta para fragmento en ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}).`);
     }
 
@@ -496,6 +547,7 @@ async function main() {
     editorial_uncertainty_sequences_removed: [],
     review_signals_consolidated: [],
     local_documentary_continuities: [],
+    false_positive_continuities_resolved: [],
   };
   const normalizedInputs = (await Promise.all(args.map(normalizeInputArg))).filter(Boolean);
   const explicitContinuityPaths = normalizedInputs.filter((input) => input.type === "continuity").map((input) => input.path);
