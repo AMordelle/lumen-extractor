@@ -124,3 +124,130 @@ test("build-document keeps ambiguous local fragments separate for manual review"
     "Continuidad no resuelta para fragmento en TST_0002.jpg (Génesis/1/null).",
   ]);
 });
+
+async function runBuildDocumentForInputs(cwd, inputStems) {
+  await execFileAsync(process.execPath, [buildDocumentScript, ...inputStems], { cwd });
+  const documentPath = path.join(cwd, "output/document", `${inputStems[0]}__${inputStems[inputStems.length - 1]}.json`);
+  return {
+    documentPath,
+    document: JSON.parse(await readFile(documentPath, "utf8")),
+  };
+}
+
+async function writeContinuityFile(cwd, fileName, payload) {
+  const continuityDir = path.join(cwd, "output/continuity");
+  await mkdir(continuityDir, { recursive: true });
+  const continuityPath = path.join(continuityDir, fileName);
+  await writeFile(continuityPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  return continuityPath;
+}
+
+test("build-document suppresses a page-continuity false positive when next page starts with the next numbered verse", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-cross-page-false-positive-"));
+  const pageOnePath = await writePage(cwd, "TST_0100.json", [
+    { verse: 7, text: "Y dijo Faraón a sus siervos,", position: "continues_on_next_page" },
+  ]);
+  const pageTwoPath = await writePage(cwd, "TST_0101.json", [
+    { verse: 8, text: "Entonces habló José." },
+  ]);
+  const originalPageOneJson = await readFile(pageOnePath, "utf8");
+  const originalPageTwoJson = await readFile(pageTwoPath, "utf8");
+
+  const { documentPath, document } = await runBuildDocumentForInputs(cwd, ["TST_0100", "TST_0101"]);
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].verse, 7);
+  assert.equal(verses[0].text, "Y dijo Faraón a sus siervos,");
+  assert.equal(verses[1].verse, 8);
+  assert.equal(verses[1].text, "Entonces habló José.");
+  assert.deepEqual(document.metadata.warnings, []);
+  assert.equal(document.metadata.requires_manual_review, false);
+  assert.deepEqual(document.metadata.false_positive_continuities_resolved, [
+    {
+      image: "TST_0100.jpg",
+      book: "Génesis",
+      chapter: 1,
+      verse: 7,
+      position: "continues_on_next_page",
+      next_image: "TST_0101.jpg",
+      next_book: "Génesis",
+      next_chapter: 1,
+      next_verse: 8,
+      reason: "Continuidad descartada porque la siguiente página inicia con el siguiente versículo numerado.",
+    },
+  ]);
+
+  const review = await runReviewFinal(cwd, documentPath);
+  assert.equal(review.requires_manual_review, false);
+  assert.deepEqual(review.items, []);
+  assert.equal(await readFile(pageOnePath, "utf8"), originalPageOneJson);
+  assert.equal(await readFile(pageTwoPath, "utf8"), originalPageTwoJson);
+});
+
+test("build-document does not join false-positive explicit continuity when next page starts with the next numbered verse", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-explicit-cross-page-false-positive-"));
+  await writePage(cwd, "TST_0110.json", [
+    { verse: 12, text: "Texto del versículo doce,", position: "continues_on_next_page" },
+  ]);
+  await writePage(cwd, "TST_0111.json", [
+    { verse: 13, text: "Texto del versículo trece." },
+  ]);
+  await writeContinuityFile(cwd, "TST_0110__TST_0111.json", {
+    images: ["TST_0110.jpg", "TST_0111.jpg"],
+    connections: [
+      {
+        from_image: "TST_0110.jpg",
+        to_image: "TST_0111.jpg",
+        book: "Génesis",
+        chapter: 1,
+        verse: 12,
+        resolved_text: "Texto del versículo doce, TEXTO ERRÓNEAMENTE UNIDO",
+        confidence: "high",
+      },
+    ],
+  });
+
+  const { document } = await runBuildDocumentForInputs(cwd, ["TST_0110", "TST_0111"]);
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].text, "Texto del versículo doce,");
+  assert.equal(verses[1].text, "Texto del versículo trece.");
+  assert.ok(!verses.some((v) => v.text.includes("ERRÓNEAMENTE")));
+  assert.deepEqual(document.metadata.warnings, []);
+  assert.equal(document.metadata.false_positive_continuities_resolved.length, 1);
+});
+
+test("build-document preserves real continuity warnings when next page starts with an unnumbered fragment", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-cross-page-unnumbered-real-"));
+  await writePage(cwd, "TST_0120.json", [
+    { verse: 20, text: "Comenzó una frase", position: "continues_on_next_page" },
+  ]);
+  await writePage(cwd, "TST_0121.json", [
+    { verse: null, text: "que sigue sin número visible.", position: "continues_from_previous_page" },
+    { verse: 21, text: "Luego empieza otro versículo." },
+  ]);
+
+  const { document } = await runBuildDocumentForInputs(cwd, ["TST_0120", "TST_0121"]);
+
+  assert.deepEqual(document.metadata.false_positive_continuities_resolved, []);
+  assert.equal(document.metadata.requires_manual_review, true);
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0120.jpg (Génesis/1/20)."));
+});
+
+test("build-document preserves real continuity warnings when next page continues the same numbered verse", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-cross-page-same-verse-real-"));
+  await writePage(cwd, "TST_0130.json", [
+    { verse: 30, text: "Texto que continúa", position: "continues_on_next_page" },
+  ]);
+  await writePage(cwd, "TST_0131.json", [
+    { verse: 30, text: "en la página siguiente.", position: "continues_from_previous_page" },
+  ]);
+
+  const { document } = await runBuildDocumentForInputs(cwd, ["TST_0130", "TST_0131"]);
+
+  assert.deepEqual(document.metadata.false_positive_continuities_resolved, []);
+  assert.equal(document.metadata.requires_manual_review, true);
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0130.jpg (Génesis/1/30)."));
+});
