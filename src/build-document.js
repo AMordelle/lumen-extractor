@@ -2,22 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { imageNameFromGeneratedJsonPath, pageJsonName, rangeJsonName, resolveGeneratedJsonPath } from "./naming.js";
 import { isRangeSummaryInput, loadProcessedImagesFromRangeSummary, resolveRangeSummaryPath } from "./range-summary.js";
+import { cleanEditorialMarkers, splitVerseReviewSignals } from "./editorial-uncertainties.js";
 
 const PAGES_JSON_DIR = path.resolve("output/pages_json");
 const CONTINUITY_DIR = path.resolve("output/continuity");
 const DOCUMENT_DIR = path.resolve("output/document");
-
-const EDITORIAL_MARKER_PATTERN = /[¹²³⁴⁵⁶⁷⁸⁹⁰₀₁₂₃₄₅₆₇₈₉*†‡]/gu;
-const MULTIPLE_SPACES_PATTERN = / {2,}/g;
-
-function cleanEditorialMarkers(text) {
-  if (typeof text !== "string") return { text, markers: [] };
-  const markers = [...text.matchAll(EDITORIAL_MARKER_PATTERN)].map((match) => match[0]);
-  if (!markers.length) return { text, markers: [] };
-
-  const cleaned = text.replace(EDITORIAL_MARKER_PATTERN, "").replace(MULTIPLE_SPACES_PATTERN, " ");
-  return { text: cleaned, markers: [...new Set(markers)] };
-}
 
 function recordEditorialMarkerRemoval(metadata, entry, markers, originalText, cleanedText) {
   if (!metadata.editorial_markers_removed) metadata.editorial_markers_removed = [];
@@ -30,6 +19,26 @@ function recordEditorialMarkerRemoval(metadata, entry, markers, originalText, cl
     original_text: originalText,
     cleaned_text: cleanedText,
   });
+}
+
+function recordEditorialUncertaintySequenceRemoval(metadata, entry, sequences, originalText, cleanedText) {
+  if (!metadata.editorial_uncertainty_sequences_removed) metadata.editorial_uncertainty_sequences_removed = [];
+  for (const sequence of sequences) {
+    metadata.editorial_uncertainty_sequences_removed.push({
+      image: entry.image,
+      book: entry.book ?? null,
+      chapter: entry.chapter ?? null,
+      verse: entry.verse ?? null,
+      original_sequence: sequence.original_sequence,
+      cleaned_sequence: sequence.cleaned_sequence,
+      original_text: originalText,
+      cleaned_text: cleanedText,
+      reason: sequence.whether_interrogation_was_preserved
+        ? "Marcador editorial eliminado preservando cierre interrogativo real."
+        : "Secuencia visual de incertidumbre editorial eliminada del texto derivado.",
+      whether_interrogation_was_preserved: sequence.whether_interrogation_was_preserved,
+    });
+  }
 }
 
 function usage() {
@@ -184,6 +193,9 @@ function collectPageVerses(pagePath, parsed, pageIndex) {
         text: v.text,
         position: v.position ?? null,
         is_partial: v.is_partial === true,
+        uncertain_words: Array.isArray(v.uncertain_words) ? v.uncertain_words : [],
+        requires_review: v.requires_review === true,
+        review_notes: Array.isArray(v.review_notes) ? v.review_notes : [],
       });
     });
   });
@@ -310,11 +322,62 @@ function findContinuityForEntry(entry, byConnection) {
   return null;
 }
 
+function recordEditorialUncertaintyFiltered(metadata, entry, originalUncertainWord, reason) {
+  if (!metadata.editorial_uncertainties_filtered) metadata.editorial_uncertainties_filtered = [];
+  metadata.editorial_uncertainties_filtered.push({
+    image: entry.image,
+    book: entry.book ?? null,
+    chapter: entry.chapter ?? null,
+    verse: entry.verse ?? null,
+    original_uncertain_word: originalUncertainWord,
+    reason,
+  });
+}
+
+function recordDerivedReviewSignals(metadata, entry) {
+  const signals = splitVerseReviewSignals({
+    uncertainWords: entry.uncertain_words,
+    reviewNotes: entry.review_notes,
+    requiresReview: entry.requires_review,
+  });
+
+  for (const word of signals.editorialUncertainWords) {
+    recordEditorialUncertaintyFiltered(metadata, entry, word, "Marcador editorial reconocible filtrado como incertidumbre no textual.");
+  }
+  for (const word of signals.mixedEditorialUncertainWords) {
+    recordEditorialUncertaintyFiltered(metadata, entry, word, "Marcador editorial removido de incertidumbre textual mixta.");
+  }
+  for (const note of signals.editorialReviewNotes) {
+    recordEditorialUncertaintyFiltered(metadata, entry, null, `Nota de revisión editorial filtrada: ${note}`);
+  }
+
+  const mergedReasons = [];
+  if (signals.textualUncertainWords.length) mergedReasons.push(`palabras inciertas: ${signals.textualUncertainWords.join(", ")}`);
+  if (signals.textualReviewNotes.length) mergedReasons.push(`notas: ${signals.textualReviewNotes.join("; ")}`);
+  if (entry.requires_review === true && !signals.requiresReviewForEditorialOnly && !signals.hasTextualSignals) mergedReasons.push("requires_review=true");
+  if (!mergedReasons.length) return;
+
+  const finalReason = `Revisión textual en ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}): ${mergedReasons.join("; ")}.`;
+  addWarning(metadata, finalReason);
+
+  if (!metadata.review_signals_consolidated) metadata.review_signals_consolidated = [];
+  metadata.review_signals_consolidated.push({
+    image: entry.image,
+    book: entry.book ?? null,
+    chapter: entry.chapter ?? null,
+    verse: entry.verse ?? null,
+    merged_reasons: mergedReasons,
+    final_reason: finalReason,
+  });
+}
+
 function upsertVerse(books, booksMap, entry, text, sources, metadata) {
+  recordDerivedReviewSignals(metadata, entry);
   const originalText = text;
   const cleaned = cleanEditorialMarkers(text);
   if (cleaned.markers.length) {
     recordEditorialMarkerRemoval(metadata, entry, cleaned.markers, originalText, cleaned.text);
+    if (cleaned.sequences.length) recordEditorialUncertaintySequenceRemoval(metadata, entry, cleaned.sequences, originalText, cleaned.text);
     text = cleaned.text;
   }
 
@@ -423,7 +486,17 @@ async function main() {
     process.exit(1);
   }
 
-  const metadata = { generated_from: [], continuity_files: [], warnings: [], requires_manual_review: false, editorial_markers_removed: [], local_documentary_continuities: [] };
+  const metadata = {
+    generated_from: [],
+    continuity_files: [],
+    warnings: [],
+    requires_manual_review: false,
+    editorial_markers_removed: [],
+    editorial_uncertainties_filtered: [],
+    editorial_uncertainty_sequences_removed: [],
+    review_signals_consolidated: [],
+    local_documentary_continuities: [],
+  };
   const normalizedInputs = (await Promise.all(args.map(normalizeInputArg))).filter(Boolean);
   const explicitContinuityPaths = normalizedInputs.filter((input) => input.type === "continuity").map((input) => input.path);
   const directPagePaths = normalizedInputs.filter((input) => input.type === "page").map((input) => input.path);

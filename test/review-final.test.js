@@ -143,3 +143,102 @@ test("review-final creates an empty official view for clean documents", async ()
   await access(result.jsonPath);
   await access(result.mdPath);
 });
+
+test("review-final consolidates duplicate textual signals and filters residual editorial reasons", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-review-final-pr19-fix-"));
+  const documentPath = await writeDocument(cwd, "PR19_FIX", {
+    books: [
+      {
+        book: "Génesis",
+        chapters: [
+          {
+            chapter: 2,
+            verses: [
+              {
+                verse: 1,
+                text: "Palabra dudosa",
+                sources: [{ image: "PR19_FIX.jpg", position: "complete_on_page" }],
+              },
+              {
+                verse: 2,
+                text: "Texto limpio",
+                sources: [{ image: "PR19_FIX.jpg", position: "complete_on_page" }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    metadata: {
+      warnings: [
+        "Palabras inciertas detectadas en PR19_FIX.jpg (Génesis/2/1): dudosa.",
+        "Nota de revisión en PR19_FIX.jpg (Génesis/2/1): palabra borrosa",
+        "Nota de revisión en PR19_FIX.jpg (Génesis/2/2): llamada de nota al pie pequeña",
+        "Palabras inciertas detectadas en PR19_FIX.jpg (Génesis/2/2): ?¹?.",
+      ],
+      requires_manual_review: true,
+      editorial_uncertainties_filtered: [],
+      review_signals_consolidated: [],
+    },
+  });
+
+  const result = await runReviewFinal(cwd, documentPath);
+  const uncertainItems = result.json.items.filter((item) => item.type === "uncertain_word");
+
+  assert.equal(result.json.metadata.total_items, 1);
+  assert.equal(uncertainItems.length, 1);
+  assert.equal(uncertainItems[0].book, "Génesis");
+  assert.equal(uncertainItems[0].chapter, 2);
+  assert.equal(uncertainItems[0].verse, 1);
+  assert.equal(uncertainItems[0].image, "PR19_FIX.jpg");
+  assert.match(uncertainItems[0].reason, /dudosa/u);
+  assert.match(uncertainItems[0].reason, /palabra borrosa/u);
+  assert.ok(!result.json.items.some((item) => item.verse === 2));
+  assert.equal(result.json.metadata.review_signals_consolidated.length, 1);
+  assert.equal(result.json.metadata.editorial_uncertainties_filtered.length, 2);
+});
+
+
+test("review-final does not merge distinct unreferenced empty-text warnings", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-review-final-unreferenced-"));
+  const documentPath = await writeDocument(cwd, "PR19_UNREFERENCED", {
+    books: [
+      {
+        book: "Génesis",
+        chapters: [
+          {
+            chapter: 3,
+            verses: [
+              {
+                verse: 1,
+                text: "Texto sin señales finales",
+                sources: [{ image: "PR19_UNREFERENCED.jpg", position: "complete_on_page" }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    metadata: {
+      warnings: [
+        "Revisión manual requerida por validación externa A.",
+        "Revisión manual requerida por validación externa B.",
+        "Nota de revisión en PR19_UNREFERENCED.jpg (Génesis/3/1): signo pequeño editorial",
+      ],
+      requires_manual_review: true,
+      editorial_uncertainties_filtered: [],
+      review_signals_consolidated: [],
+    },
+  });
+
+  const result = await runReviewFinal(cwd, documentPath);
+
+  assert.equal(result.json.metadata.total_items, 2);
+  assert.deepEqual(result.json.items.map((item) => item.reason), [
+    "Revisión manual requerida por validación externa A.",
+    "Revisión manual requerida por validación externa B.",
+  ]);
+  assert.ok(result.json.items.every((item) => item.book === null && item.chapter === null && item.verse === null));
+  assert.equal(result.json.metadata.editorial_uncertainties_filtered.length, 1);
+  assert.equal(result.json.metadata.editorial_uncertainties_filtered[0].image, "PR19_UNREFERENCED.jpg");
+});

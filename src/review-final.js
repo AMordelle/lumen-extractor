@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isEditorialReviewReasonOnly } from "./editorial-uncertainties.js";
 
 const REVIEW_FINAL_DIR = path.join("output", "review-final");
 
@@ -112,6 +113,24 @@ function parseConnectionWarning(message) {
   };
 }
 
+function parseReviewSignalWarning(message) {
+  const match = String(message).match(/\ben\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu)
+    || String(message).match(/\bpara\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu);
+  if (!match) return null;
+  const [, image, bookRaw, chapterRaw, verseRaw] = match;
+  const toNumberOrNull = (value) => {
+    if (value === "null") return null;
+    const parsed = Number.parseInt(value, 10);
+    return Number.isNaN(parsed) ? value : parsed;
+  };
+  return {
+    image,
+    book: bookRaw === "null" ? null : bookRaw,
+    chapter: toNumberOrNull(chapterRaw),
+    verse: toNumberOrNull(verseRaw),
+  };
+}
+
 function parseUnresolvedWarning(message) {
   const match = String(message).match(/fragmento en\s+([^\s]+)\s+\(([^/]+)\/([^/]+)\/([^)]*)\)/iu);
   if (!match) return null;
@@ -133,6 +152,7 @@ function classifyWarning(message) {
   const value = String(message || "");
   if (/continuidad contradictoria/iu.test(value)) return "continuity_contradiction";
   if (/continuidad no resuelta|fragmento/iu.test(value)) return "continuity_unresolved";
+  if (/revisión textual|palabras inciertas|palabra incierta|nota de revisión|requires_review=true/iu.test(value)) return "uncertain_word";
   if (/continuidad aplicada con revisión pendiente/iu.test(value)) return "manual_review_required";
   if (/cap[ií]tulo|transici[oó]n/iu.test(value)) return "chapter_transition_warning";
   if (/estructura|estructural|duplicad|normaliz|fusion|referencia/iu.test(value)) return "structural_warning";
@@ -140,15 +160,24 @@ function classifyWarning(message) {
   return "other";
 }
 
+function itemImage(parsed, verse) {
+  return parsed?.image ?? parsed?.fromImage ?? verse?.sources?.find((source) => source?.image)?.image ?? null;
+}
+
 function itemFromWarning(message, indexes) {
   const type = classifyWarning(message);
-  const parsed = type === "continuity_unresolved" ? parseUnresolvedWarning(message) : parseConnectionWarning(message);
+  const parsed = type === "continuity_unresolved"
+    ? parseUnresolvedWarning(message)
+    : type === "uncertain_word"
+      ? parseReviewSignalWarning(message)
+      : parseConnectionWarning(message);
   const verse = firstMatchingVerse(indexes, parsed || {});
   return {
     type,
     book: verse?.book ?? parsed?.book ?? null,
     chapter: verse?.chapter ?? parsed?.chapter ?? null,
     verse: verse?.verse ?? parsed?.verse ?? null,
+    image: itemImage(parsed, verse),
     reason: message,
     text: verse?.text ?? "",
     source: "document-warning",
@@ -161,6 +190,7 @@ function itemFromPendingReference(verse) {
     book: verse.book,
     chapter: verse.chapter,
     verse: verse.verse,
+    image: verse.sources?.find((source) => source?.image)?.image ?? null,
     reason: `Referencia pendiente en documento final (${stringifyReferenceParts(verse.book, verse.chapter, verse.verse)}).`,
     text: verse.text,
     source: "document-reference",
@@ -181,22 +211,79 @@ function itemFromReviewSignal(verse, reason) {
     book: verse.book,
     chapter: verse.chapter,
     verse: verse.verse,
+    image: verse.sources?.find((source) => source?.image)?.image ?? null,
     reason,
     text: verse.text,
     source: "document-text",
   };
 }
 
-function dedupeItems(items) {
-  const seen = new Set();
-  const output = [];
-  for (const item of items) {
-    const key = JSON.stringify([item.type, item.book, item.chapter, item.verse, item.reason, item.text]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    output.push(item);
+function normalizeReason(reason) {
+  return String(reason || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function hasDocumentReference(item) {
+  return item.book !== null || item.chapter !== null || item.verse !== null;
+}
+
+function reviewProblemSignature(item) {
+  const normalizedReason = normalizeReason(item.reason);
+  if (item.type === "uncertain_word" && hasDocumentReference(item) && /^(palabras inciertas|nota de revision|revision textual|el texto final conserva)\b/u.test(normalizedReason)) {
+    return "textual_extractor_signal";
   }
-  return output;
+  return normalizedReason;
+}
+
+function reviewItemKey(item) {
+  return JSON.stringify([
+    item.type,
+    normalizeBookName(item.book),
+    item.chapter ?? null,
+    item.verse ?? null,
+    item.image ?? null,
+    item.text ?? "",
+    reviewProblemSignature(item),
+  ]);
+}
+
+function consolidateItems(items) {
+  const byKey = new Map();
+  const consolidated = [];
+  const filteredEditorial = [];
+
+  for (const item of items) {
+    if (item.type === "uncertain_word" && isEditorialReviewReasonOnly(item.reason)) {
+      filteredEditorial.push(item);
+      continue;
+    }
+
+    const key = reviewItemKey(item);
+    const existing = byKey.get(key);
+    if (!existing) {
+      const copy = { ...item };
+      byKey.set(key, { item: copy, reasons: [item.reason].filter(Boolean) });
+      consolidated.push(copy);
+      continue;
+    }
+
+    if (item.reason && !existing.reasons.includes(item.reason)) existing.reasons.push(item.reason);
+    existing.item.reason = existing.reasons.join(" | ");
+  }
+
+  const reviewSignalsConsolidated = [...byKey.values()]
+    .filter((entry) => entry.reasons.length > 1)
+    .map((entry) => ({
+      book: entry.item.book,
+      chapter: entry.item.chapter,
+      verse: entry.item.verse,
+      type: entry.item.type,
+      image: entry.item.image ?? null,
+      text: entry.item.text,
+      merged_reasons: entry.reasons,
+      final_reason: entry.item.reason,
+    }));
+
+  return { items: consolidated, reviewSignalsConsolidated, filteredEditorial };
 }
 
 function buildReviewFinal(documentPayload, stem) {
@@ -231,14 +318,29 @@ function buildReviewFinal(documentPayload, stem) {
     });
   }
 
-  const deduped = dedupeItems(items);
+  const consolidated = consolidateItems(items);
   return {
     document: stem,
-    requires_manual_review: metadata.requires_manual_review === true || deduped.length > 0,
-    items: deduped,
+    requires_manual_review: consolidated.items.length > 0,
+    items: consolidated.items,
     metadata: {
-      total_items: deduped.length,
+      total_items: consolidated.items.length,
       generated_at: new Date().toISOString(),
+      review_signals_consolidated: [
+        ...(Array.isArray(metadata.review_signals_consolidated) ? metadata.review_signals_consolidated : []),
+        ...consolidated.reviewSignalsConsolidated,
+      ],
+      editorial_uncertainties_filtered: [
+        ...(Array.isArray(metadata.editorial_uncertainties_filtered) ? metadata.editorial_uncertainties_filtered : []),
+        ...consolidated.filteredEditorial.map((item) => ({
+          book: item.book,
+          chapter: item.chapter,
+          verse: item.verse,
+          image: item.image ?? null,
+          original_uncertain_word: item.reason,
+          reason: "Motivo editorial residual filtrado en review-final.",
+        })),
+      ],
     },
   };
 }

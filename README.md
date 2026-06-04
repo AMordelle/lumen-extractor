@@ -272,6 +272,28 @@ Para integrar fragmentos, `build-document` exige evidencia estructural suficient
 
 Si la evidencia no es suficiente, los fragmentos permanecen separados, se conserva la revisión manual y el fragmento puede seguir apareciendo en `review-final` como continuidad no resuelta, advertencia estructural o referencia pendiente. Las continuidades locales resueltas correctamente ya llegan al documento final con referencia completa y sin warnings derivados de esa continuidad, por lo que `review-final` no debe volver a reportarlas como `continuity_unresolved`, `structural_warning` ni `reference_pending`.
 
+
+## Incertidumbre textual vs. incertidumbre editorial (PR19)
+
+El pipeline distingue entre dos tipos de señales que pueden aparecer alrededor del texto extraído:
+
+- **Incertidumbre textual**: duda real sobre una palabra, letra o lectura bíblica visible. Ejemplos: palabra borrosa, lectura ambigua, texto incompleto o fragmento ilegible. Estas señales se conservan como riesgo y pueden llegar a `review-final` como `uncertain_word`.
+- **Incertidumbre editorial**: duda generada por marcadores auxiliares que no pertenecen al texto bíblico principal, como superíndices numéricos, subíndices numéricos, llamadas simples de nota al pie (`†`, `‡`, `*`) o envolturas visuales producidas por extracción alrededor de esos marcadores (por ejemplo `?¹?`, `?³?`, `?⁴?`).
+
+Las llamadas de nota al pie y otros marcadores editoriales **no forman parte del texto bíblico final**. `build-document` mantiene intactos los JSON fuente en `output/pages_json/` y aplica la limpieza solo en el documento derivado de `output/document/`, siguiendo la política existente de no incorporar referencias editoriales al texto continuo.
+
+Cuando una entrada de `uncertain_words`, `requires_review` o `review_notes` está formada exclusivamente por marcadores editoriales reconocibles, esa señal se filtra como incertidumbre no textual:
+
+- no activa `metadata.requires_manual_review` por sí sola;
+- no genera item final de tipo `uncertain_word` en `review-final`;
+- no modifica `output/pages_json/` ni `output/review/`;
+- deja trazabilidad en `metadata.editorial_uncertainties_filtered[]` con imagen, referencia, valor original y razón del filtrado.
+- si el marcador aparece como una secuencia visual envuelta (por ejemplo `?³?`), elimina la secuencia completa del texto derivado salvo cuando exista una apertura `¿` pendiente antes de la secuencia; en ese caso conserva el cierre interrogativo real y registra la transformación en `metadata.editorial_uncertainty_sequences_removed[]` con `original_sequence`, `cleaned_sequence`, `original_text`, `cleaned_text` y `whether_interrogation_was_preserved`.
+
+Antes de construir `metadata.review_signals_consolidated[]`, `build-document` clasifica las señales como editoriales puras, textuales reales o mixtas. Las señales editoriales puras provenientes de `uncertain_words` o de `review_notes` se conservan solo en metadata editorial y no generan warnings humanos. Cuando una misma duda textual aparece en más de una señal del extractor (por ejemplo en `uncertain_words` y también en `review_notes`), `build-document` la consolida como una sola advertencia textual derivada y registra el merge en `metadata.review_signals_consolidated[]`. `review-final` vuelve a deduplicar por libro normalizado, capítulo, versículo, texto y tipo para mantener una lista humana mínima y evitar duplicados técnicos.
+
+Si la incertidumbre mezcla un marcador editorial con una palabra dudosa real, o si una palabra real sigue siendo dudosa, la revisión humana se conserva. Esta normalización no corrige palabras, no moderniza grafías y no oculta incertidumbres textuales verdaderas.
+
 ## Auditor visual de fidelidad documental
 
 El auditor visual es una **segunda pasada dirigida** con OpenAI.
@@ -442,6 +464,7 @@ El JSON contiene `document`, `requires_manual_review`, `items[]` y metadata con 
 - continuidades contradictorias;
 - continuidades no resueltas;
 - versículos cuyo texto final conserve señales explícitas de revisión o incertidumbre;
+- incertidumbres textuales derivadas y consolidadas desde `uncertain_words`, `requires_review` o `review_notes` que no sean exclusivamente editoriales;
 - referencias pendientes que sobrevivieron al ensamblado (`book`, `chapter` o `verse` nulos).
 
 Clasificaciones usadas en `items[].type`:
@@ -454,7 +477,7 @@ Clasificaciones usadas en `items[].type`:
 - `manual_review_required`;
 - `other`.
 
-No se incluyen continuidades resueltas correctamente, fragmentos ya reconstruidos, marcadores editoriales ya eliminados ni warnings históricos del extractor que no estén presentes en el documento final.
+No se incluyen continuidades resueltas correctamente, fragmentos ya reconstruidos, marcadores editoriales ya eliminados, incertidumbres formadas solo por llamadas editoriales reconocibles, motivos editoriales residuales ni warnings históricos del extractor que no estén presentes en el documento final. Si varios motivos describen el mismo problema textual en la misma referencia, `review-final` los combina en un único item con `reason` consolidado.
 
 
 ## Constructor de continuidad documental entre páginas (PR10)
