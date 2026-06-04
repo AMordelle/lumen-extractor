@@ -12,7 +12,8 @@ const WRAPPED_EDITORIAL_MARKER_PATTERN = new RegExp(
 const MULTIPLE_SPACES_PATTERN = / {2,}/g;
 const EDITORIAL_UNCERTAINTY_WRAPPER_PATTERN = /[\s?¿!¡.,;:()[\]{}<>«»"'“”‘’`´^~_-]/gu;
 const EDITORIAL_NOTE_PATTERN = /\b(?:nota|notas|llamada|llamadas|pie|super[ií]ndice|sub[ií]ndice|marcador(?:es)?|signo(?:s)? pequeñ[oa]s?|referencia(?:s)? editorial(?:es)?)\b/iu;
-const TEXTUAL_UNCERTAINTY_NOTE_PATTERN = /\b(?:ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|ambigu[ao]s?|incomplet[ao]s?|cortad[ao]s?|continuidad|contenido)\b/iu;
+const TEXTUAL_UNCERTAINTY_NOTE_PATTERN = /(?:\b(?:palabra|lectura|letra|texto|n[uú]mero|contenido|continuidad|puntuaci[oó]n|fragmento)\b[^.;,]*\b(?:ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|ambigu[ao]s?|incomplet[ao]s?|cortad[ao]s?|visible|p[eé]rdida|perdido)\b|\b(?:ilegible|borros[ao]s?|dudos[ao]s?|inciert[ao]s?|ambigu[ao]s?|incomplet[ao]s?|cortad[ao]s?|p[eé]rdida|perdido)\b[^.;,]*\b(?:palabra|lectura|letra|texto|n[uú]mero|contenido|continuidad|puntuaci[oó]n|fragmento)\b|\b(?:p[eé]rdida de contenido|posible p[eé]rdida)\b)/iu;
+const EDITORIAL_PHRASE_PATTERN = /\b(?:llamada(?:s)?(?: simple)?(?: de nota(?: al pie)?)?|nota(?:s)?(?: al pie)?|super[ií]ndice(?:s)?(?: de nota(?: al pie)?)?|sub[ií]ndice(?:s)?(?: de nota(?: al pie)?)?|marcador(?:es)? editorial(?:es)?|signo(?:s)? pequeñ[oa]s?(?: editorial(?:es)?)?|referencia(?:s)? editorial(?:es)?|n[uú]mero(?:s)? de nota(?: al pie)?)\b/giu;
 
 function uniqueValues(values) {
   return [...new Set(values.filter((value) => typeof value === "string" && value.trim() !== ""))];
@@ -72,6 +73,31 @@ export function isEditorialReviewNoteOnly(note) {
   return EDITORIAL_NOTE_PATTERN.test(value) && !TEXTUAL_UNCERTAINTY_NOTE_PATTERN.test(value);
 }
 
+function hasTextualReviewSignal(note) {
+  return typeof note === "string" && TEXTUAL_UNCERTAINTY_NOTE_PATTERN.test(note);
+}
+
+function removeEditorialPhrases(note) {
+  return String(note || "")
+    .replace(/\b(?:con|junto a|asociad[ao]s? a|por|debido a|causad[ao]s? por)\s+$/giu, "")
+    .replace(EDITORIAL_PHRASE_PATTERN, "")
+    .replace(/\b(?:con|junto a|asociad[ao]s? a|por|debido a|causad[ao]s? por)\s*(?=$|[.;,])/giu, "")
+    .replace(/\s*(?:;|,)\s*(?:;|,)?/gu, "; ")
+    .replace(/\s+\./gu, ".")
+    .replace(/\s{2,}/gu, " ")
+    .replace(/(?:^\s*[;,.]\s*|\s*[;,.]\s*$)/gu, "")
+    .trim();
+}
+
+function textualReviewNoteFromMixed(note) {
+  const parts = String(note || "").split(/\s*(?:;|,|\by\b)\s*/iu);
+  const textualParts = parts.map(removeEditorialPhrases).filter((part) => hasTextualReviewSignal(part));
+  if (textualParts.length) return textualParts.join("; ");
+
+  const cleaned = removeEditorialPhrases(note);
+  return hasTextualReviewSignal(cleaned) ? cleaned : null;
+}
+
 export function isEditorialReviewReasonOnly(reason) {
   if (typeof reason !== "string") return false;
   const detail = reason.includes(":") ? reason.slice(reason.lastIndexOf(":") + 1).trim() : reason.trim();
@@ -105,8 +131,19 @@ export function splitVerseReviewSignals({ uncertainWords = [], reviewNotes = [],
   const editorialReviewNotes = [];
   const textualReviewNotes = [];
   for (const note of Array.isArray(reviewNotes) ? reviewNotes : []) {
-    if (isEditorialReviewNoteOnly(note)) editorialReviewNotes.push(note);
-    else textualReviewNotes.push(note);
+    if (isEditorialReviewNoteOnly(note)) {
+      editorialReviewNotes.push(note);
+      continue;
+    }
+
+    if (EDITORIAL_NOTE_PATTERN.test(note) && hasTextualReviewSignal(note)) {
+      editorialReviewNotes.push(note);
+      const textualNote = textualReviewNoteFromMixed(note);
+      if (textualNote) textualReviewNotes.push(textualNote);
+      continue;
+    }
+
+    textualReviewNotes.push(note);
   }
 
   const uniqueTextualUncertainWords = uniqueValues(textualUncertainWords);
