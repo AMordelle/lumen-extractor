@@ -216,6 +216,15 @@ function sameDocumentaryUnit(prev, next) {
     && prev.chapter === next.chapter;
 }
 
+function sameLocalColumnUnit(prev, next) {
+  return prev.image === next.image
+    && prev.sectionIndex !== next.sectionIndex
+    && normalizeBookName(prev.book) !== null
+    && normalizeBookName(prev.book) === normalizeBookName(next.book)
+    && prev.chapter !== null
+    && prev.chapter === next.chapter;
+}
+
 function hasTerminalPunctuation(text) {
   if (typeof text !== "string") return false;
   return /[.!?;:¿¡)]\s*$/u.test(text.trimEnd());
@@ -227,6 +236,10 @@ function hasFragmentStartMarker(entry) {
 
 function hasFragmentEndMarker(entry) {
   return entry.is_partial === true || entry.position === "continues_on_next_page" || /[-–—]\s*$/u.test(String(entry.text || "").trimEnd());
+}
+
+function hasLocalColumnCompatibleEnd(entry) {
+  return hasFragmentEndMarker(entry) || !hasTerminalPunctuation(entry.text);
 }
 
 function joinLocalFragmentText(previousText, nextText) {
@@ -268,6 +281,28 @@ function assessLocalContinuity(prev, next) {
     verse: prev.verse,
     resolvedText: joinLocalFragmentText(prev.text, next.text),
     evidence: structuralSignals,
+  };
+}
+
+function assessLocalColumnContinuity(prev, next) {
+  if (!sameLocalColumnUnit(prev, next)) return null;
+  if (!Number.isInteger(prev.verse)) return null;
+  if (next.verse !== null) return null;
+  if (!hasLocalColumnCompatibleEnd(prev)) return null;
+
+  const structuralSignals = ["same_image", "same_book", "same_chapter", "inherited_reference_fragment"];
+  if (hasFragmentStartMarker(next)) structuralSignals.push("next_fragment_marker");
+  if (next.position === "starts_on_page") structuralSignals.push("next_starts_on_page");
+  if (hasFragmentEndMarker(prev)) structuralSignals.push("previous_fragment_marker");
+  if (!hasTerminalPunctuation(prev.text)) structuralSignals.push("previous_open_ending");
+
+  return {
+    book: prev.book,
+    chapter: prev.chapter,
+    verse: prev.verse,
+    resolvedText: joinLocalFragmentText(prev.text, next.text),
+    evidence: structuralSignals,
+    reason: "Continuidad local resuelta dentro de la misma imagen cruzando límites de sección.",
   };
 }
 
@@ -313,6 +348,42 @@ function registerLocalContinuity(metadata, prev, next, resolved) {
 }
 
 
+function registerLocalColumnContinuity(metadata, prev, next, resolved) {
+  if (!metadata.local_column_continuities_resolved) metadata.local_column_continuities_resolved = [];
+  metadata.local_column_continuities_resolved.push({
+    image: prev.image,
+    book: resolved.book ?? null,
+    chapter: resolved.chapter ?? null,
+    verse: resolved.verse ?? null,
+    absorbed_fragment_reference: {
+      book: next.book ?? null,
+      chapter: next.chapter ?? null,
+      verse: next.verse ?? null,
+      position: next.position ?? null,
+    },
+    source_positions: [
+      { image: prev.image, section_index: prev.sectionIndex, verse_index: prev.verseIndex, position: prev.position ?? null },
+      { image: next.image, section_index: next.sectionIndex, verse_index: next.verseIndex, position: next.position ?? null },
+    ],
+    original_text_parts: [prev.text, next.text],
+    final_text: resolved.resolvedText,
+    reason: resolved.reason,
+  });
+}
+
+function mergeReviewSignalsForLocalContinuity(prev, next, resolved) {
+  return {
+    ...prev,
+    book: resolved.book,
+    chapter: resolved.chapter,
+    verse: resolved.verse,
+    text: resolved.resolvedText,
+    uncertain_words: [...prev.uncertain_words, ...next.uncertain_words],
+    review_notes: [...prev.review_notes, ...next.review_notes],
+    requires_review: prev.requires_review === true || next.requires_review === true,
+  };
+}
+
 function findNextProcessedPageIndex(flatVerses, pageIndex) {
   for (const candidate of flatVerses) {
     if (candidate.pageIndex > pageIndex) return candidate.pageIndex;
@@ -355,6 +426,37 @@ function recordFalsePositiveContinuityResolved(metadata, entry, resolution) {
     next_chapter: resolution.firstCompatible.chapter ?? null,
     next_verse: resolution.firstCompatible.verse ?? null,
     reason: "Continuidad descartada porque la siguiente página inicia con el siguiente versículo numerado.",
+  });
+}
+
+function assessLocalFalsePositiveContinuity(prev, next) {
+  if (prev.image !== next.image) return null;
+  if (!Number.isInteger(prev.verse) || next.verse !== prev.verse + 1) return null;
+  if (!hasFragmentEndMarker(prev)) return null;
+
+  const prevBookNormalized = normalizeBookName(prev.book);
+  if (!prevBookNormalized || prevBookNormalized !== normalizeBookName(next.book)) return null;
+  if (prev.chapter === null || prev.chapter !== next.chapter) return null;
+
+  return {
+    image: prev.image,
+    book: prev.book,
+    chapter: prev.chapter,
+    verse: prev.verse,
+    next_verse: next.verse,
+    reason: "Continuidad descartada porque el siguiente fragmento local corresponde al siguiente versículo numerado.",
+  };
+}
+
+function recordLocalFalsePositiveContinuityResolved(metadata, resolution) {
+  if (!metadata.local_false_positive_continuities_resolved) metadata.local_false_positive_continuities_resolved = [];
+  metadata.local_false_positive_continuities_resolved.push({
+    image: resolution.image,
+    book: resolution.book ?? null,
+    chapter: resolution.chapter ?? null,
+    verse: resolution.verse ?? null,
+    next_verse: resolution.next_verse ?? null,
+    reason: resolution.reason,
   });
 }
 
@@ -470,7 +572,27 @@ function materializeDocument(flatVerses, byConnection, metadata) {
       recordFalsePositiveContinuityResolved(metadata, entry, falsePositiveContinuity);
     }
 
-    const c = falsePositiveContinuity ? null : findContinuityForEntry(entry, byConnection);
+    const nextEntry = flatVerses[i + 1];
+    const localColumnContinuity = nextEntry && !absorbedTargetFragments.has(localFragmentId(nextEntry))
+      ? assessLocalColumnContinuity(entry, nextEntry)
+      : null;
+    if (localColumnContinuity) {
+      absorbedLocalFragments.add(localFragmentId(nextEntry));
+      registerLocalColumnContinuity(metadata, entry, nextEntry, localColumnContinuity);
+      const sources = [
+        { image: entry.image, position: entry.position || "local_column_fragment_start", section_index: entry.sectionIndex, verse_index: entry.verseIndex },
+        { image: nextEntry.image, position: nextEntry.position || "local_column_fragment_continuation", section_index: nextEntry.sectionIndex, verse_index: nextEntry.verseIndex },
+      ];
+      upsertVerse(books, booksMap, mergeReviewSignalsForLocalContinuity(entry, nextEntry, localColumnContinuity), localColumnContinuity.resolvedText, sources, metadata);
+      continue;
+    }
+
+    const localFalsePositiveContinuity = nextEntry ? assessLocalFalsePositiveContinuity(entry, nextEntry) : null;
+    if (localFalsePositiveContinuity) {
+      recordLocalFalsePositiveContinuityResolved(metadata, localFalsePositiveContinuity);
+    }
+
+    const c = falsePositiveContinuity || localFalsePositiveContinuity ? null : findContinuityForEntry(entry, byConnection);
     if (c && !consumedConnection.has(connectionKey(c))) {
       const connId = connectionKey(c);
       consumedConnection.add(connId);
@@ -497,7 +619,6 @@ function materializeDocument(flatVerses, byConnection, metadata) {
       continue;
     }
 
-    const nextEntry = flatVerses[i + 1];
     const localContinuity = nextEntry && !absorbedTargetFragments.has(localFragmentId(nextEntry))
       ? assessLocalContinuity(entry, nextEntry)
       : null;
@@ -508,12 +629,12 @@ function materializeDocument(flatVerses, byConnection, metadata) {
         { image: entry.image, position: entry.position || "local_fragment_start", section_index: entry.sectionIndex, verse_index: entry.verseIndex },
         { image: nextEntry.image, position: nextEntry.position || "local_fragment_continuation", section_index: nextEntry.sectionIndex, verse_index: nextEntry.verseIndex },
       ];
-      upsertVerse(books, booksMap, { ...entry, book: localContinuity.book, chapter: localContinuity.chapter, verse: localContinuity.verse }, localContinuity.resolvedText, sources, metadata);
+      upsertVerse(books, booksMap, mergeReviewSignalsForLocalContinuity(entry, nextEntry, localContinuity), localContinuity.resolvedText, sources, metadata);
       continue;
     }
 
     const isUnresolvedPartial = entry.is_partial || entry.position === "continues_on_next_page" || (entry.verse === null && (entry.position === "continues_from_previous_page" || entry.position === "fragment_without_visible_number"));
-    if (isUnresolvedPartial && !falsePositiveContinuity) {
+    if (isUnresolvedPartial && !falsePositiveContinuity && !localFalsePositiveContinuity) {
       addWarning(metadata, `Continuidad no resuelta para fragmento en ${entry.image} (${entry.book ?? "null"}/${entry.chapter ?? "null"}/${entry.verse ?? "null"}).`);
     }
 
@@ -547,6 +668,8 @@ async function main() {
     editorial_uncertainty_sequences_removed: [],
     review_signals_consolidated: [],
     local_documentary_continuities: [],
+    local_column_continuities_resolved: [],
+    local_false_positive_continuities_resolved: [],
     false_positive_continuities_resolved: [],
   };
   const normalizedInputs = (await Promise.all(args.map(normalizeInputArg))).filter(Boolean);

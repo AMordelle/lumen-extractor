@@ -251,3 +251,290 @@ test("build-document preserves real continuity warnings when next page continues
   assert.equal(document.metadata.requires_manual_review, true);
   assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0130.jpg (Génesis/1/30)."));
 });
+
+async function writePageWithSections(cwd, fileName, sections) {
+  const pagesDir = path.join(cwd, "output/pages_json");
+  await mkdir(pagesDir, { recursive: true });
+  const pagePath = path.join(pagesDir, fileName);
+  const payload = {
+    image: fileName.replace(/\.json$/u, ".jpg"),
+    sections,
+  };
+  await writeFile(pagePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  return pagePath;
+}
+
+test("build-document resolves local column continuities within the same image", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-continuity-"));
+  await writePageWithSections(cwd, "TST_0200.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 5, text: "Y llamó Dios a la luz", is_partial: true, uncertain_words: ["luz"], review_notes: ["duda textual en el primer fragmento"] },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: null, text: "Día, y a las tinieblas llamó Noche.", position: "fragment_without_visible_number", uncertain_words: ["tinieblas"], review_notes: ["duda textual en el fragmento absorbido"] },
+        { verse: 6, text: "Luego dijo Dios." },
+      ],
+    },
+  ]);
+
+  const { documentPath, document } = await runBuildDocument(cwd, "TST_0200");
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].verse, 5);
+  assert.equal(verses[0].text, "Y llamó Dios a la luz Día, y a las tinieblas llamó Noche.");
+  assert.equal(verses[1].verse, 6);
+  assert.ok(!verses.some((v) => v.verse === null));
+  assert.deepEqual(verses[0].sources, [
+    { image: "TST_0200.jpg", position: "local_column_fragment_start", section_index: 0, verse_index: 0 },
+    { image: "TST_0200.jpg", position: "fragment_without_visible_number", section_index: 1, verse_index: 0 },
+  ]);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, [
+    {
+      image: "TST_0200.jpg",
+      book: "Génesis",
+      chapter: 1,
+      verse: 5,
+      absorbed_fragment_reference: {
+        book: "Génesis",
+        chapter: 1,
+        verse: null,
+        position: "fragment_without_visible_number",
+      },
+      source_positions: [
+        { image: "TST_0200.jpg", section_index: 0, verse_index: 0, position: null },
+        { image: "TST_0200.jpg", section_index: 1, verse_index: 0, position: "fragment_without_visible_number" },
+      ],
+      original_text_parts: ["Y llamó Dios a la luz", "Día, y a las tinieblas llamó Noche."],
+      final_text: "Y llamó Dios a la luz Día, y a las tinieblas llamó Noche.",
+      reason: "Continuidad local resuelta dentro de la misma imagen cruzando límites de sección.",
+    },
+  ]);
+  assert.ok(!document.metadata.warnings.some((warning) => /Continuidad no resuelta/u.test(warning)));
+  assert.ok(!document.metadata.warnings.some((warning) => /referencia|null/iu.test(warning)));
+  assert.ok(document.metadata.warnings.some((warning) => /luz, tinieblas/u.test(warning)));
+
+  const review = await runReviewFinal(cwd, documentPath);
+  assert.ok(!review.items.some((item) => item.type === "continuity_unresolved"));
+  assert.ok(!review.items.some((item) => item.type === "structural_warning"));
+  assert.ok(review.items.some((item) => item.type === "uncertain_word" && /luz, tinieblas/u.test(item.reason)));
+});
+
+test("build-document resolves local section continuity when previous continues_on_next_page and null starts_on_page", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-section-starts-on-page-"));
+  await writePageWithSections(cwd, "TST_0250.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 9, text: "Texto abierto hacia otra columna", position: "continues_on_next_page" },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: null, text: "que continúa localmente.", position: "starts_on_page" },
+        { verse: 10, text: "Texto numerado siguiente." },
+      ],
+    },
+  ]);
+
+  const { documentPath, document } = await runBuildDocument(cwd, "TST_0250");
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].verse, 9);
+  assert.equal(verses[0].text, "Texto abierto hacia otra columna que continúa localmente.");
+  assert.equal(verses[1].verse, 10);
+  assert.ok(!verses.some((v) => v.verse === null));
+  assert.deepEqual(verses[0].sources, [
+    { image: "TST_0250.jpg", position: "continues_on_next_page", section_index: 0, verse_index: 0 },
+    { image: "TST_0250.jpg", position: "starts_on_page", section_index: 1, verse_index: 0 },
+  ]);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, [
+    {
+      image: "TST_0250.jpg",
+      book: "Génesis",
+      chapter: 1,
+      verse: 9,
+      absorbed_fragment_reference: {
+        book: "Génesis",
+        chapter: 1,
+        verse: null,
+        position: "starts_on_page",
+      },
+      source_positions: [
+        { image: "TST_0250.jpg", section_index: 0, verse_index: 0, position: "continues_on_next_page" },
+        { image: "TST_0250.jpg", section_index: 1, verse_index: 0, position: "starts_on_page" },
+      ],
+      original_text_parts: ["Texto abierto hacia otra columna", "que continúa localmente."],
+      final_text: "Texto abierto hacia otra columna que continúa localmente.",
+      reason: "Continuidad local resuelta dentro de la misma imagen cruzando límites de sección.",
+    },
+  ]);
+  assert.ok(!document.metadata.warnings.some((warning) => /Continuidad no resuelta/u.test(warning)));
+
+  const review = await runReviewFinal(cwd, documentPath);
+  assert.ok(!review.items.some((item) => item.type === "continuity_unresolved"));
+  assert.ok(!review.items.some((item) => item.type === "structural_warning"));
+});
+
+test("build-document does not absorb an unnumbered local fragment from another image as a column continuity", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-other-image-"));
+  await writePage(cwd, "TST_0210.json", [
+    { verse: 5, text: "Texto que queda abierto", is_partial: true },
+  ]);
+  await writePage(cwd, "TST_0211.json", [
+    { verse: null, text: "fragmento en otra imagen.", position: "fragment_without_visible_number" },
+  ]);
+
+  const { document } = await runBuildDocumentForInputs(cwd, ["TST_0210", "TST_0211"]);
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].verse, 5);
+  assert.equal(verses[1].verse, null);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0210.jpg (Génesis/1/5)."));
+});
+
+test("build-document discards local false continuity when the next fragment is the next numbered verse", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-numbered-next-"));
+  const pagePath = await writePageWithSections(cwd, "TST_0220.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 5, text: "Texto que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 6, text: "Texto con número visible.", position: "starts_on_page" },
+      ],
+    },
+  ]);
+  const originalPageJson = await readFile(pagePath, "utf8");
+
+  const { documentPath, document } = await runBuildDocument(cwd, "TST_0220");
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].verse, 5);
+  assert.equal(verses[0].text, "Texto que queda abierto");
+  assert.equal(verses[1].verse, 6);
+  assert.equal(verses[1].text, "Texto con número visible.");
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
+  assert.deepEqual(document.metadata.local_false_positive_continuities_resolved, [
+    {
+      image: "TST_0220.jpg",
+      book: "Génesis",
+      chapter: 1,
+      verse: 5,
+      next_verse: 6,
+      reason: "Continuidad descartada porque el siguiente fragmento local corresponde al siguiente versículo numerado.",
+    },
+  ]);
+  assert.ok(!document.metadata.warnings.some((warning) => /Continuidad no resuelta/u.test(warning)));
+
+  const review = await runReviewFinal(cwd, documentPath);
+  assert.ok(!review.items.some((item) => item.type === "continuity_unresolved"));
+  assert.equal(await readFile(pagePath, "utf8"), originalPageJson);
+});
+
+
+test("build-document does not absorb an unnumbered cross-section fragment from another book or chapter", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-other-reference-"));
+  await writePageWithSections(cwd, "TST_0230.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 5, text: "Texto de Génesis que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Éxodo",
+      chapter: 1,
+      verses: [
+        { verse: null, text: "fragmento de otro libro.", position: "fragment_without_visible_number" },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 2,
+      verses: [
+        { verse: 7, text: "Texto de otro capítulo que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 3,
+      verses: [
+        { verse: null, text: "fragmento de otro capítulo.", position: "fragment_without_visible_number" },
+      ],
+    },
+  ]);
+
+  const { document } = await runBuildDocument(cwd, "TST_0230");
+  const allVerses = document.books.flatMap((book) => book.chapters.flatMap((chapter) => chapter.verses));
+
+  assert.equal(allVerses.filter((verse) => verse.verse === null).length, 2);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Génesis/1/5)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Éxodo/1/null)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Génesis/2/7)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Génesis/3/null)."));
+});
+
+test("build-document does not absorb a null fragment when a numbered biblical fragment appears between them", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-numbered-between-"));
+  await writePageWithSections(cwd, "TST_0240.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 5, text: "Texto que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 6, text: "Texto numerado intermedio." },
+        { verse: null, text: "fragmento posterior sin número.", position: "fragment_without_visible_number" },
+      ],
+    },
+  ]);
+
+  const { document } = await runBuildDocument(cwd, "TST_0240");
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 3);
+  assert.equal(verses[0].verse, 5);
+  assert.equal(verses[1].verse, 6);
+  assert.equal(verses[2].verse, null);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
+  assert.deepEqual(document.metadata.local_false_positive_continuities_resolved, [
+    {
+      image: "TST_0240.jpg",
+      book: "Génesis",
+      chapter: 1,
+      verse: 5,
+      next_verse: 6,
+      reason: "Continuidad descartada porque el siguiente fragmento local corresponde al siguiente versículo numerado.",
+    },
+  ]);
+  assert.ok(!document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0240.jpg (Génesis/1/5)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0240.jpg (Génesis/1/null)."));
+});
