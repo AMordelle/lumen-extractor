@@ -314,7 +314,7 @@ test("build-document resolves local column continuities within the same image", 
       ],
       original_text_parts: ["Y llamó Dios a la luz", "Día, y a las tinieblas llamó Noche."],
       final_text: "Y llamó Dios a la luz Día, y a las tinieblas llamó Noche.",
-      reason: "Continuidad local resuelta dentro de la misma imagen entre fragmento numerado y fragmento sin número.",
+      reason: "Continuidad local resuelta dentro de la misma imagen cruzando límites de sección.",
     },
   ]);
   assert.ok(!document.metadata.warnings.some((warning) => /Continuidad no resuelta/u.test(warning)));
@@ -373,4 +373,81 @@ test("build-document does not absorb a following fragment with a visible differe
   assert.equal(verses[1].verse, 6);
   assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
   assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0220.jpg (Génesis/1/5)."));
+});
+
+
+test("build-document does not absorb an unnumbered cross-section fragment from another book or chapter", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-other-reference-"));
+  await writePageWithSections(cwd, "TST_0230.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 5, text: "Texto de Génesis que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Éxodo",
+      chapter: 1,
+      verses: [
+        { verse: null, text: "fragmento de otro libro.", position: "fragment_without_visible_number" },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 2,
+      verses: [
+        { verse: 7, text: "Texto de otro capítulo que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 3,
+      verses: [
+        { verse: null, text: "fragmento de otro capítulo.", position: "fragment_without_visible_number" },
+      ],
+    },
+  ]);
+
+  const { document } = await runBuildDocument(cwd, "TST_0230");
+  const allVerses = document.books.flatMap((book) => book.chapters.flatMap((chapter) => chapter.verses));
+
+  assert.equal(allVerses.filter((verse) => verse.verse === null).length, 2);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Génesis/1/5)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Éxodo/1/null)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Génesis/2/7)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0230.jpg (Génesis/3/null)."));
+});
+
+test("build-document does not absorb a null fragment when a numbered biblical fragment appears between them", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-numbered-between-"));
+  await writePageWithSections(cwd, "TST_0240.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 5, text: "Texto que queda abierto", is_partial: true },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 6, text: "Texto numerado intermedio." },
+        { verse: null, text: "fragmento posterior sin número.", position: "fragment_without_visible_number" },
+      ],
+    },
+  ]);
+
+  const { document } = await runBuildDocument(cwd, "TST_0240");
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 3);
+  assert.equal(verses[0].verse, 5);
+  assert.equal(verses[1].verse, 6);
+  assert.equal(verses[2].verse, null);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, []);
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0240.jpg (Génesis/1/5)."));
+  assert.ok(document.metadata.warnings.includes("Continuidad no resuelta para fragmento en TST_0240.jpg (Génesis/1/null)."));
 });

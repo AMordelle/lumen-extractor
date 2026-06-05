@@ -301,7 +301,7 @@ function assessLocalColumnContinuity(prev, next) {
     verse: prev.verse,
     resolvedText: joinLocalFragmentText(prev.text, next.text),
     evidence: structuralSignals,
-    reason: "Continuidad local resuelta dentro de la misma imagen entre fragmento numerado y fragmento sin número.",
+    reason: "Continuidad local resuelta dentro de la misma imagen cruzando límites de sección.",
   };
 }
 
