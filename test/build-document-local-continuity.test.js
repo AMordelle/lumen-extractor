@@ -327,6 +327,66 @@ test("build-document resolves local column continuities within the same image", 
   assert.ok(review.items.some((item) => item.type === "uncertain_word" && /luz, tinieblas/u.test(item.reason)));
 });
 
+test("build-document resolves local section continuity when previous continues_on_next_page and null starts_on_page", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-section-starts-on-page-"));
+  await writePageWithSections(cwd, "TST_0250.json", [
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: 9, text: "Texto abierto hacia otra columna", position: "continues_on_next_page" },
+      ],
+    },
+    {
+      book: "Génesis",
+      chapter: 1,
+      verses: [
+        { verse: null, text: "que continúa localmente.", position: "starts_on_page" },
+        { verse: 10, text: "Texto numerado siguiente." },
+      ],
+    },
+  ]);
+
+  const { documentPath, document } = await runBuildDocument(cwd, "TST_0250");
+  const verses = document.books[0].chapters[0].verses;
+
+  assert.equal(verses.length, 2);
+  assert.equal(verses[0].verse, 9);
+  assert.equal(verses[0].text, "Texto abierto hacia otra columna que continúa localmente.");
+  assert.equal(verses[1].verse, 10);
+  assert.ok(!verses.some((v) => v.verse === null));
+  assert.deepEqual(verses[0].sources, [
+    { image: "TST_0250.jpg", position: "continues_on_next_page", section_index: 0, verse_index: 0 },
+    { image: "TST_0250.jpg", position: "starts_on_page", section_index: 1, verse_index: 0 },
+  ]);
+  assert.deepEqual(document.metadata.local_column_continuities_resolved, [
+    {
+      image: "TST_0250.jpg",
+      book: "Génesis",
+      chapter: 1,
+      verse: 9,
+      absorbed_fragment_reference: {
+        book: "Génesis",
+        chapter: 1,
+        verse: null,
+        position: "starts_on_page",
+      },
+      source_positions: [
+        { image: "TST_0250.jpg", section_index: 0, verse_index: 0, position: "continues_on_next_page" },
+        { image: "TST_0250.jpg", section_index: 1, verse_index: 0, position: "starts_on_page" },
+      ],
+      original_text_parts: ["Texto abierto hacia otra columna", "que continúa localmente."],
+      final_text: "Texto abierto hacia otra columna que continúa localmente.",
+      reason: "Continuidad local resuelta dentro de la misma imagen cruzando límites de sección.",
+    },
+  ]);
+  assert.ok(!document.metadata.warnings.some((warning) => /Continuidad no resuelta/u.test(warning)));
+
+  const review = await runReviewFinal(cwd, documentPath);
+  assert.ok(!review.items.some((item) => item.type === "continuity_unresolved"));
+  assert.ok(!review.items.some((item) => item.type === "structural_warning"));
+});
+
 test("build-document does not absorb an unnumbered local fragment from another image as a column continuity", async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), "lumen-local-column-other-image-"));
   await writePage(cwd, "TST_0210.json", [

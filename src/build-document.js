@@ -288,10 +288,11 @@ function assessLocalColumnContinuity(prev, next) {
   if (!sameLocalColumnUnit(prev, next)) return null;
   if (!Number.isInteger(prev.verse)) return null;
   if (next.verse !== null) return null;
-  if (!hasFragmentStartMarker(next)) return null;
   if (!hasLocalColumnCompatibleEnd(prev)) return null;
 
-  const structuralSignals = ["same_image", "same_book", "same_chapter", "inherited_reference_fragment", "next_fragment_marker"];
+  const structuralSignals = ["same_image", "same_book", "same_chapter", "inherited_reference_fragment"];
+  if (hasFragmentStartMarker(next)) structuralSignals.push("next_fragment_marker");
+  if (next.position === "starts_on_page") structuralSignals.push("next_starts_on_page");
   if (hasFragmentEndMarker(prev)) structuralSignals.push("previous_fragment_marker");
   if (!hasTerminalPunctuation(prev.text)) structuralSignals.push("previous_open_ending");
 
@@ -540,6 +541,21 @@ function materializeDocument(flatVerses, byConnection, metadata) {
       recordFalsePositiveContinuityResolved(metadata, entry, falsePositiveContinuity);
     }
 
+    const nextEntry = flatVerses[i + 1];
+    const localColumnContinuity = nextEntry && !absorbedTargetFragments.has(localFragmentId(nextEntry))
+      ? assessLocalColumnContinuity(entry, nextEntry)
+      : null;
+    if (localColumnContinuity) {
+      absorbedLocalFragments.add(localFragmentId(nextEntry));
+      registerLocalColumnContinuity(metadata, entry, nextEntry, localColumnContinuity);
+      const sources = [
+        { image: entry.image, position: entry.position || "local_column_fragment_start", section_index: entry.sectionIndex, verse_index: entry.verseIndex },
+        { image: nextEntry.image, position: nextEntry.position || "local_column_fragment_continuation", section_index: nextEntry.sectionIndex, verse_index: nextEntry.verseIndex },
+      ];
+      upsertVerse(books, booksMap, mergeReviewSignalsForLocalContinuity(entry, nextEntry, localColumnContinuity), localColumnContinuity.resolvedText, sources, metadata);
+      continue;
+    }
+
     const c = falsePositiveContinuity ? null : findContinuityForEntry(entry, byConnection);
     if (c && !consumedConnection.has(connectionKey(c))) {
       const connId = connectionKey(c);
@@ -564,21 +580,6 @@ function materializeDocument(flatVerses, byConnection, metadata) {
       if (c.requires_manual_review === true || c.confidence === "low") {
         addWarning(metadata, `Continuidad aplicada con revisión pendiente: ${connId}.`);
       }
-      continue;
-    }
-
-    const nextEntry = flatVerses[i + 1];
-    const localColumnContinuity = nextEntry && !absorbedTargetFragments.has(localFragmentId(nextEntry))
-      ? assessLocalColumnContinuity(entry, nextEntry)
-      : null;
-    if (localColumnContinuity) {
-      absorbedLocalFragments.add(localFragmentId(nextEntry));
-      registerLocalColumnContinuity(metadata, entry, nextEntry, localColumnContinuity);
-      const sources = [
-        { image: entry.image, position: entry.position || "local_column_fragment_start", section_index: entry.sectionIndex, verse_index: entry.verseIndex },
-        { image: nextEntry.image, position: nextEntry.position || "local_column_fragment_continuation", section_index: nextEntry.sectionIndex, verse_index: nextEntry.verseIndex },
-      ];
-      upsertVerse(books, booksMap, mergeReviewSignalsForLocalContinuity(entry, nextEntry, localColumnContinuity), localColumnContinuity.resolvedText, sources, metadata);
       continue;
     }
 
